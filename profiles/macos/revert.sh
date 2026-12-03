@@ -5,6 +5,12 @@
 # Ordering matters: plasmashell rewrites its config on exit, so we must STOP it
 # *before* restoring the panel layout, then start it again — otherwise it saves
 # the current (macOS) layout back over the restored file and leaves phantom panels.
+#
+# Config root: ~/.config, fixed, and it MUST match apply.sh exactly — the files
+# under restore/ were captured from that root, so restoring them anywhere else
+# puts Plasma's config in a tree Plasma does not read and leaves the macOS look
+# in place. Not resolved from the session, on purpose: see the header of
+# apply.sh and JAN-83.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 R="$HERE/restore"
