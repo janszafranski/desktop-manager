@@ -2,6 +2,12 @@
 # uninstall.sh — remove the Caelestia session added by install.sh.
 # Removes the SDDM session entry and the Hyprland config (backed up first).
 # Does NOT remove packages by default — see the note at the end.
+#
+# Config root: ~/.config, fixed, mirroring install.sh — this profile owns the
+# default root and the root is a property of the profile, not of the session
+# running the script. See the header of install.sh and JAN-83. (The shared
+# openclaw-ai-bridge unit is intentionally left in place for end-4, so this
+# script has no systemd destination of its own.)
 set -euo pipefail
 log()  { printf '\033[1;36m::\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
