@@ -2,6 +2,24 @@
 # apply.sh — transform the KDE Plasma desktop into a macOS (WhiteSur) look.
 # Idempotent; installs WhiteSur at user level (no sudo) if it's missing.
 # Undo with revert.sh (which uses the restore point captured on first apply).
+#
+# WHICH CONFIG ROOT DOES THIS PROFILE TARGET?  (JAN-83)
+# -----------------------------------------------------
+# ~/.config, fixed, and deliberately NOT resolved from the running session.
+# This is a KDE Plasma restyle: every file it touches (kdeglobals, kwinrc,
+# kcminputrc, plasma-org.kde.plasma.desktop-appletsrc, plasmashellrc) is read by
+# Plasma from the default root, and the kreadconfig6/kwriteconfig6 calls below
+# resolve it the same way. If this script read the session's XDG_CONFIG_HOME
+# while running from, say, the end-4 session, it would snapshot a restore point
+# out of ~/.config-ii — which holds none of those files — and then revert.sh
+# would have nothing to put back.
+#
+# A session profile's target root is a property of the profile, not of whichever
+# session happens to be running when you type ./apply.sh. That is why the JAN-78
+# rule ("resolve from the session") is the wrong rule here, and why this note
+# exists: the next person to "fix" it would silently break revert.sh.
+#
+# This script has no systemd destination.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LNF=com.github.vinceliuice.WhiteSur

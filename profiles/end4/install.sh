@@ -10,6 +10,23 @@
 #
 # Non-destructive: ADDS packages, ~/.config-ii, a wrapper, and a session entry.
 # Run as your normal user (NOT root); it prompts for sudo when needed.
+#
+# WHICH CONFIG ROOT DOES THIS PROFILE TARGET?  (JAN-83)
+# -----------------------------------------------------
+# ~/.config-ii, always. It is set once below as II_CONFIG and it is deliberately
+# NOT resolved from the running session.
+#
+# This is one of the few installers we own where the JAN-78 rule — "resolve the
+# config root from the session that will read it" — is the WRONG rule. A session
+# profile does not install an app into your session; it installs a whole session.
+# The target root is therefore a property of the end-4 profile, not of whichever
+# session happens to be running when you type ./install.sh. Resolve it from the
+# session here and this script would install end-4 straight over the profile you
+# are currently in. ~/.config-ii exists *because* this script created it.
+#
+# The one destination that must still be resolved rather than assumed is the
+# systemd --user unit directory. See section 7, and read the comment there
+# before changing it.
 set -euo pipefail
 
 log()  { printf '\033[1;36m::\033[0m %s\n' "$*"; }
@@ -23,6 +40,21 @@ REPO_DIR="$HOME/src/dots-hyprland"    # where end-4's source is cloned
 WRAPPER="$HOME/.local/bin/start-hypr-ii"
 SESSION="/usr/share/wayland-sessions/hyprland-ii.desktop"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # this profile dir (asset source)
+
+# The config root above is fixed on purpose (see the header). The systemd
+# --user unit directory is not ours to assume, so it comes from the resolver.
+# Lives at the top of desktop-manager in-repo, next to the profile when the
+# profile is shipped on its own.
+for candidate in "$SCRIPT_DIR/../../scripts/xdg-session-paths.sh" "$SCRIPT_DIR/xdg-session-paths.sh"; do
+  if [[ -r "$candidate" ]]; then
+    # shellcheck source=../../scripts/xdg-session-paths.sh
+    . "$candidate"
+    break
+  fi
+done
+command -v xdg_session_paths_resolve >/dev/null 2>&1 \
+  || die "xdg-session-paths.sh not found next to this script"
+xdg_session_paths_resolve
 
 # --- 0. prerequisites --------------------------------------------------------
 AUR=""
@@ -177,7 +209,22 @@ fi
 # aren't present.
 BRIDGE_SRC="$SCRIPT_DIR/openclaw-ai-bridge.js"
 BRIDGE_DST="$HOME/.local/bin/openclaw-ai-bridge.js"
-UNIT="$HOME/.config/systemd/user/openclaw-ai-bridge.service"
+# DO NOT "fix" this to $II_CONFIG or $XDG_CONFIG_HOME. systemd --user unit files
+# are the one destination here that does NOT follow the session's config root.
+# pam_systemd starts the user manager at login, BEFORE any session sets
+# XDG_CONFIG_HOME, so its unit search path is frozen at ~/.config/systemd/user
+# even inside the end-4 session. The session later pushes its environment into
+# the manager, so the *services* it spawns do see XDG_CONFIG_HOME=.config-ii —
+# but the unit itself has to be where the manager reads. Measured here:
+#
+#   systemctl --user show -p UnitPath --value  ->  …/home/jan/.config/systemd/user…
+#   systemctl --user show-environment          ->  XDG_CONFIG_HOME=/home/jan/.config-ii
+#   ls /home/jan/.config-ii/systemd            ->  No such file or directory
+#
+# link2ctl honoured $XDG_CONFIG_HOME for its unit and dropped it into a
+# directory systemd never enumerates (JAN-78). So: ask the manager (its own
+# UnitPath), don't hardcode and don't guess.
+UNIT="$XDGS_SYSTEMD_USER_DIR/openclaw-ai-bridge.service"
 if command -v openclaw >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && [[ -f "$BRIDGE_SRC" ]]; then
   log "Installing OpenClaw AI flyout bridge…"
   install -Dm755 "$BRIDGE_SRC" "$BRIDGE_DST"
