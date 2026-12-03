@@ -7,6 +7,29 @@
 #
 # Run as your normal user (NOT root). It will prompt for your password when it
 # needs sudo (package install + the session file).
+#
+# WHICH CONFIG ROOT DOES THIS PROFILE TARGET?  (JAN-83)
+# -----------------------------------------------------
+# ~/.config — the DEFAULT root, on purpose, and deliberately NOT resolved from
+# the running session. Caelestia owns ~/.config: that is the whole reason the
+# end-4 profile was pushed out into its own ~/.config-ii tree instead of
+# sharing (see ../end4/install.sh).
+#
+# This is one of the few installers we own where the JAN-78 rule — "resolve the
+# config root from the session that will read it" — is the WRONG rule. A session
+# profile does not install an app into your session; it installs a whole session.
+# The target root belongs to the Caelestia profile, not to whichever session
+# happens to be running when you type ./install.sh. Resolving it from the
+# session would let this script write a Caelestia profile into ~/.config-ii and
+# overwrite end-4.
+#
+# Note the paths baked into the generated Lua (sections 2b/2d, e.g.
+# ~/.config/hypr/scripts/*.sh) must stay in step with HYPR below, or the config
+# we write points at scripts that are not there.
+#
+# The one destination that must still be resolved rather than assumed is the
+# systemd --user unit directory. See section 2g, and read the comment there
+# before changing it.
 set -euo pipefail
 
 log()  { printf '\033[1;36m::\033[0m %s\n' "$*"; }
@@ -14,6 +37,21 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] && die "Run as your normal user, not root (the script uses sudo when needed)."
+
+# The config root is fixed on purpose (see the header). The systemd --user unit
+# directory is not ours to assume, so it comes from the resolver. That lives at
+# the top of desktop-manager in-repo, next to the profile when shipped alone.
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for candidate in "$SELF_DIR/../../scripts/xdg-session-paths.sh" "$SELF_DIR/xdg-session-paths.sh"; do
+  if [[ -r "$candidate" ]]; then
+    # shellcheck source=../../scripts/xdg-session-paths.sh
+    . "$candidate"
+    break
+  fi
+done
+command -v xdg_session_paths_resolve >/dev/null 2>&1 \
+  || die "xdg-session-paths.sh not found next to this script"
+xdg_session_paths_resolve
 
 # --- 0. prerequisites --------------------------------------------------------
 AUR=""
@@ -801,7 +839,21 @@ fi
 # bridge the end4 flyout uses — sharing one instance is fine (loopback-only).
 BRIDGE_SRC="$SCRIPT_DIR/openclaw-ai-bridge.js"
 BRIDGE_DST="$HOME/.local/bin/openclaw-ai-bridge.js"
-UNIT="$HOME/.config/systemd/user/openclaw-ai-bridge.service"
+# DO NOT "fix" this to $XDG_CONFIG_HOME, even though this profile's own root
+# happens to be ~/.config. systemd --user unit files do NOT follow the session's
+# config root: pam_systemd starts the user manager at login, BEFORE any session
+# sets XDG_CONFIG_HOME, so its unit search path is frozen at
+# ~/.config/systemd/user. On this machine, running the end-4 session:
+#
+#   systemctl --user show -p UnitPath --value  ->  …/home/jan/.config/systemd/user…
+#   systemctl --user show-environment          ->  XDG_CONFIG_HOME=/home/jan/.config-ii
+#   ls /home/jan/.config-ii/systemd            ->  No such file or directory
+#
+# link2ctl honoured $XDG_CONFIG_HOME for its unit and dropped it into a
+# directory systemd never enumerates (JAN-78). Ask the manager for its own
+# UnitPath instead — which is also why this one line is resolved while every
+# other destination in this script is fixed (JAN-83).
+UNIT="$XDGS_SYSTEMD_USER_DIR/openclaw-ai-bridge.service"
 if command -v openclaw >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && [[ -f "$BRIDGE_SRC" ]]; then
   log "Installing OpenClaw AI bridge…"
   install -Dm755 "$BRIDGE_SRC" "$BRIDGE_DST"
