@@ -23,6 +23,22 @@ const net = require('net');
 
 const HOST = '127.0.0.1';
 const PORT = parseInt(process.env.OPENCLAW_BRIDGE_PORT || '8787', 10);
+
+// Loopback-only guard. This bridge runs unauthenticated agent turns with tool
+// permissions auto-approved, so the only thing between a web page and shell
+// access on this machine is that a browser must not be able to reach it.
+// `Access-Control-Allow-Origin: *` used to hand that away: a POST to
+// /v1/chat/completions with the default `text/plain` content type is a CORS
+// *simple* request, so no preflight is sent, any page you visited could start a
+// turn, and ACAO let it read the streamed reply back. Two rules close it, and
+// no CORS header is sent anywhere any more:
+//   - a request carrying `Origin` is browser-initiated -> refuse it;
+//   - `Host` must name this loopback listener -> blocks DNS rebinding, where a
+//     hostile name resolves to 127.0.0.1 for clients CORS never covered.
+// The real client is curl/XMLHttpRequest from the QML panel: no `Origin`, and a
+// literal `127.0.0.1:<port>` Host. It is unaffected. A browser client would
+// need a shared bearer token (OPENCLAW_BRIDGE_TOKEN), not CORS.
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`]);
 const DEFAULT_SESSION = process.env.OPENCLAW_BRIDGE_SESSION || 'agent:main:ai-flyout';
 const AGENT_TIMEOUT = process.env.OPENCLAW_BRIDGE_TIMEOUT || '600';
 const MODEL_ID = 'openclaw';
@@ -410,8 +426,20 @@ function isChatSession(key) {
 
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.writeHead(code, { 'Content-Type': 'application/json' });
   res.end(body);
+}
+
+// Reason string when a request must be refused (see ALLOWED_HOSTS), else null.
+function loopbackViolation(req) {
+  if (req.headers.origin) return 'cross-origin denied';
+  if (!ALLOWED_HOSTS.has(String(req.headers.host || '').toLowerCase())) return 'bad host';
+  return null;
+}
+
+// Header values are attacker-controlled; keep them out of the log verbatim.
+function logSafe(v) {
+  return String(v || '-').replace(/[^\x20-\x7e]/g, '?').slice(0, 100);
 }
 
 function sseChunk(res, content) {
@@ -440,6 +468,15 @@ function sseStatus(res, status) {
 // ---- server ----------------------------------------------------------------
 
 const server = http.createServer((req, res) => {
+  const denied = loopbackViolation(req);
+  if (denied) {
+    console.error(
+      `[bridge] refused ${logSafe(req.method)} (${denied}; ` +
+        `origin=${logSafe(req.headers.origin)} host=${logSafe(req.headers.host)})`
+    );
+    return sendJson(res, 403, { error: { message: denied } });
+  }
+
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const path = url.pathname;
 
@@ -515,7 +552,6 @@ const server = http.createServer((req, res) => {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
-        'Access-Control-Allow-Origin': '*',
       });
       let streamedAny = false;
       // make sure OpenClaw itself is running before attempting a turn
