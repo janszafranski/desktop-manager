@@ -310,13 +310,42 @@ lua_block() { # lua_block <file> <body...>
 }
 
 # A bind on a key the session already uses gives two actions on one keypress,
-# so the conflict is reported instead of created. Jan's ii session binds
-# SUPER + Space to fuzzel; which of the two belongs there is his call, not this
-# script's.
+# so the conflict is reported instead of created. Jan's ii session had
+# SUPER + Space on fuzzel; asked on 2026-12-04 he gave the key to the launcher
+# (JAN-82), so that bind was retired from hypr/hyprland/keybinds.lua and this
+# script now writes the toggle itself — fuzzel moved to SUPER + SHIFT + Space.
+# The policy below is unchanged: whose key it is stays the user's call, and a
+# key this script finds taken is still reported rather than doubled up.
+
+# The key to suggest when the wanted one is taken, picked by checking the
+# config instead of guessing. This used to print a hardcoded
+# "SUPER + ALT + Space" — which is Window: Float/Tile in the end-4 / ii layout,
+# so the advice recreated exactly the doubling this code path exists to avoid.
+suggest_free_key() {
+  local candidate re
+  for candidate in "SUPER + ALT + Space" "SUPER + SHIFT + Space" "SUPER + CTRL + Space"; do
+    # Same flexible spacing as TOGGLE_KEY_RE, and the same escaped `+`.
+    re="\"$(printf '%s' "$candidate" | sed 's/ + / *\\+ */g')\""
+    if ! grep -rqE "$re" "$HYPR_DIR" --include='*.lua' 2>/dev/null; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 0
+}
+
 report_toggle_conflict() { # report_toggle_conflict <keybinds file>
+  local free; free="$(suggest_free_key)"
   warn "$TOGGLE_KEY is already bound by your Hyprland config, so no toggle was added."
-  warn "To give it to the launcher, replace that bind yourself; or bind a free key in $1:"
-  warn "  hl.bind(\"SUPER + ALT + Space\", hl.dsp.exec_cmd(\"$BIN_DIR/omarchy-launcher\"), { description = \"App launcher (categories)\" })"
+  if [[ -n "$free" ]]; then
+    warn "To give the key to the launcher, delete that bind and re-run — this script"
+    warn "then writes the toggle itself. Or bind a free key in $1:"
+    warn "  hl.bind(\"$free\", hl.dsp.exec_cmd(\"$BIN_DIR/omarchy-launcher\"), { description = \"App launcher (categories)\" })"
+  else
+    warn "To give the key to the launcher, delete that bind and re-run — this script"
+    warn "then writes the toggle itself. Or bind a key of your own choosing in $1:"
+    warn "  hl.bind(\"<your key>\", hl.dsp.exec_cmd(\"$BIN_DIR/omarchy-launcher\"), { description = \"App launcher (categories)\" })"
+  fi
 }
 
 if [[ "$DE" == hyprland ]]; then
