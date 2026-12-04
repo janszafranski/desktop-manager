@@ -434,10 +434,20 @@ control writing the right key, the slider debounce firing exactly one write per
 drag, slider ranges clamping, a hand-edit to the file moving the controls
 without provoking a write back, and the three label layouts.
 
-What that approach *cannot* reach, and so has not been exercised: the dialog's
-own layer-shell surface, `Esc` and click-outside dismissal, and tab/arrow-key
-focus movement. All three are the same code as `AppPicker.qml` and
-`TextPrompt.qml`, which are verified live — but they are copies, not proof.
+A third suite (`tests/interaction.qml`, 16 tests) runs the same stripped dialog
+under `qmltestrunner` and sends it **real key and mouse events**, still with no
+compositor — offscreen platform, software renderer. That covers `Esc` dismissal
+(including the two-stage case where an open dropdown eats the first `Esc`),
+click-outside dismissal, a click on the panel *not* dismissing, `Tab` visiting
+every row exactly once and wrapping, arrow keys on each kind of control, one
+keypress being exactly one save, and the two footer buttons by keyboard. Each
+of those assertions was first checked against a deliberately broken copy of the
+dialog, so they are known to fail when the behaviour goes away.
+
+What remains unexercised is only the dialog's **own layer-shell surface** — the
+`WlrLayershell.*` properties, which the harness strips because they need a
+compositor. That is the same code as `AppPicker.qml` and `TextPrompt.qml`,
+which are verified live — but it is a copy, not proof.
 
 ## For the curious: how it's built
 
@@ -471,3 +481,7 @@ Quickshell's singletons stubbed, so they are safe to run on a live desktop —
 nothing is drawn on your wallpaper and the running copy is not touched. They
 also render `docs/screenshot-settings.png`. `tests/run.sh` explains what the
 approach can and cannot cover.
+
+The third suite (keyboard and mouse interaction) needs the Qt6 `qmltestrunner`
+and the `QtTest` QML module, both from `qt6-declarative`. If it cannot find
+them it says so and skips rather than reporting a pass.

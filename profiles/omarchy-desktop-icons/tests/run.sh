@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the QML behaviour tests for SettingsDialog and the icon layout.
 #
-#   ./tests/run.sh            # run both suites
+#   ./tests/run.sh            # run all three suites
 #   ./tests/run.sh --shots    # also drop the rendered PNGs in the build dir
 #
 # These run OFF-COMPOSITOR, under Qt's offscreen platform, so they are safe to
@@ -19,9 +19,18 @@
 # Config's real merge/serialize/setter code is kept — only its FileView I/O is
 # swapped out — so the thing under test is the shipped logic, not a copy.
 #
-# What this therefore CANNOT cover: the dialog's own layer-shell surface, Esc
-# and click-outside dismissal, and tab/arrow focus movement between rows. Those
-# need a compositor and a human.
+# The three suites:
+#
+#   dialog       drives the controls directly and asserts what lands in the
+#                config  (plain `qml`)
+#   grid         icon and label layout                             (plain `qml`)
+#   interaction  real key and mouse events delivered to a shown window: Esc and
+#                click-outside dismissal, Tab between rows, arrow keys on the
+#                focused control                              (`qmltestrunner`)
+#
+# What none of this can cover is the dialog's own layer-shell surface — the
+# WlrLayershell.* properties that run.sh strips above. That needs a compositor
+# and a human.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -31,6 +40,27 @@ BUILD="${TMPDIR:-/tmp}/omarchy-desktop-icons-tests"
 QML=""
 for c in qml6 qml; do command -v "$c" >/dev/null 2>&1 && { QML="$c"; break; }; done
 [ -n "$QML" ] || { echo "need qt6-declarative (qml6) to run these" >&2; exit 1; }
+
+# The interaction suite needs the Qt6 qmltestrunner and the QtTest QML module.
+# On a box with Qt5 side by side, plain `qmltestrunner` on PATH is often the Qt5
+# one, which rejects this app's versionless imports — so derive the Qt6 bin dir
+# from qml6 and verify the Qt version before trusting a candidate.
+RUNNER=""
+qt6_bin="$(dirname "$(readlink -f "$(command -v "$QML")")")"
+for c in "$qt6_bin/qmltestrunner" qmltestrunner6 /usr/lib/qt6/bin/qmltestrunner qmltestrunner; do
+    p="$(command -v "$c" 2>/dev/null)" || continue
+    probe="$(mktemp -d)"
+    printf 'import QtQuick\nimport QtTest\nItem { width: 1; height: 1\n  TestCase { name: "probe"; function test_p() { verify(true) } } }\n' \
+        > "$probe/tst_probe.qml"
+    # Captured rather than piped into grep: `grep -q` closes the pipe early,
+    # which under `pipefail` would make a working runner look like a failure.
+    probe_out="$( (cd "$probe" && QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+        QT_FORCE_STDERR_LOGGING=1 "$p" -input tst_probe.qml 2>&1) || true )"
+    rm -rf "$probe"
+    case "$probe_out" in
+        *"Qt 6."*) RUNNER="$p"; break ;;
+    esac
+done
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD"
@@ -98,6 +128,9 @@ for stub in ("Theme", "Apps", "Quickshell", "IconImage"):
 
 for t in ("dialog", "grid"):
     (build / ("test-%s.qml" % t)).write_text((tests / ("%s.qml" % t)).read_text())
+
+# qmltestrunner picks suites up by the tst_ prefix.
+(build / "tst_interaction.qml").write_text((tests / "interaction.qml").read_text())
 PY
 
 export QT_QPA_PLATFORM=offscreen
@@ -111,6 +144,29 @@ for t in dialog grid; do
         status=1
     fi
 done
+
+echo "=== interaction ==="
+if [ -z "$RUNNER" ]; then
+    echo "  SKIPPED: no Qt6 qmltestrunner found (install qt6-declarative's QtTest"
+    echo "  module). Esc, click-outside and Tab/arrow focus are NOT covered by"
+    echo "  this run."
+else
+    # The offscreen platform has no GL context, so Quick needs its software
+    # renderer to bring up a window that key and mouse events can be sent to.
+    out="$(cd "$BUILD" && QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+        QT_FORCE_STDERR_LOGGING=1 QT_ASSUME_STDERR_HAS_CONSOLE=1 \
+        "$RUNNER" -input tst_interaction.qml 2>&1)" || status=1
+    # initTestCase/cleanupTestCase are bookkeeping, not assertions, so they are
+    # neither printed nor counted.
+    echo "$out" | grep -E '^(PASS   : .*::test_|FAIL!  :|QWARN  :)' \
+        | sed 's/qmltestrunner::SettingsDialogInteraction:://' \
+        | sed -e 's/^PASS   : /  PASS  /' -e 's/^FAIL!  : /  FAIL  /' \
+              -e 's/^QWARN  : /  WARN  /'
+    n="$(echo "$out" | grep -cE '^PASS   : .*::test_' || true)"
+    f="$(echo "$out" | grep -cE '^FAIL!  :' || true)"
+    echo "==== $n passed, $f failed ===="
+    [ "$f" = "0" ] || status=1
+fi
 
 if [ "${1:-}" = "--shots" ]; then
     echo

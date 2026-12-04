@@ -111,5 +111,5 @@ menu and dialogs — are in **[APP-README.md](APP-README.md)**.
 - `packaging/omarchy-desktop-icons.service` → `~/.config/systemd/user/` — installed, not enabled
 - `config.example.json` — seed for `~/.config/omarchy-desktop-icons/config.json`
 - `VERSION` — the app revision, reported by `omarchy-desktop-icons version`
-- `tests/run.sh` — offscreen behaviour tests for the Settings dialog and the icon layout (not installed; safe to run on a live desktop)
+- `tests/run.sh` — offscreen tests: Settings dialog behaviour, icon layout, and keyboard/mouse interaction with the dialog (not installed; safe to run on a live desktop)
 - `APP-README.md` — the app's own manual (installed as `README.md` alongside the app)
