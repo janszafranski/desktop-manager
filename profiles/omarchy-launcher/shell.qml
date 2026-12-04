@@ -1253,7 +1253,11 @@ ShellRoot {
             // Narrow portrait, ~1:2.1 — the reference's proportions — and still sized from the
             // display rather than pinned, so it is not a postage stamp on the 3440px ultrawide
             // this runs on nor taller than a 1080p laptop screen.
-            readonly property int cardH: Math.round(Math.min(parent.height * 0.78 * uiScale, parent.height - 96, 1160 * uiScale))
+            //
+            // The three numbers were 0.78 / 96 / 1160 until 2026-12-04, when they were raised in
+            // the *installed* copy by hand. Carried back into this source so the next install
+            // keeps them instead of flattening the card again (JAN-82).
+            readonly property int cardH: Math.round(Math.min(parent.height * 0.92 * uiScale, parent.height - 48, 1360 * uiScale))
             width: Math.round(Math.max(360 * uiScale, Math.min(cardH / 2.1, parent.width - 64, 620 * uiScale)))
             height: cardH
 
@@ -1280,7 +1284,8 @@ ShellRoot {
 
             Rectangle {
                 anchors.fill: parent
-                radius: 16
+                // Square corners, also by hand in the installed copy on 2026-12-04 (was 16).
+                radius: 0
                 color: root.colBg
                 border.width: 2
                 border.color: root.colBorder
