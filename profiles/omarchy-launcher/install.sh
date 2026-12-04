@@ -94,6 +94,49 @@ TOGGLE_KEY="SUPER + Space"
 # the conflict check below into a no-op and adds the second bind anyway. The
 # spacing around the plus varies between configs, so it stays flexible.
 TOGGLE_KEY_RE='"SUPER *\+ *Space"'
+# The description the bind carries. hyprctl reports it verbatim, which makes it
+# the one handle for asking the RUNNING session whether the bind actually
+# arrived — see hypr_reload_and_verify.
+TOGGLE_DESC="App launcher (categories)"
+
+# hyprctl finds the compositor through HYPRLAND_INSTANCE_SIGNATURE and
+# XDG_RUNTIME_DIR. An agent shell carries neither, and /run/user/1000/hypr
+# usually holds several dead sockets from earlier logins, so a bare `hyprctl`
+# here is a coin toss between the live session, a dead one, and failing. Run it
+# with the session's own environment, the same way the daemon is spawned.
+session_hyprctl() { # session_hyprctl <args...>
+  command -v hyprctl >/dev/null 2>&1 || return 1
+  local env_args=() line
+  while IFS= read -r line; do env_args+=("$line"); done \
+    < <(xdg_session_display_env 2>/dev/null || true)
+  if [[ "${#env_args[@]}" -eq 0 ]]; then
+    hyprctl "$@"
+  else
+    env "${env_args[@]}" hyprctl "$@"
+  fi
+}
+
+# Reload, then prove the bind came back. This used to be
+# `hyprctl reload >/dev/null 2>&1 || true`: with the output dropped and the
+# failure swallowed, a reload that never reached the compositor was
+# indistinguishable from one that worked. On 2026-12-04 that is exactly what
+# shipped — SUPER + Space was correct in custom/keybinds.lua and did nothing at
+# all in the running session, which is the same class of silent miss as
+# installing into a config root the session cannot read (JAN-78/JAN-82).
+hypr_reload_and_verify() { # hypr_reload_and_verify [expected bind description]
+  [[ -n "$REFERENCE" ]] && return 0
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  local want="${1:-}" attempt
+  for attempt in 1 2; do
+    session_hyprctl reload >/dev/null 2>&1 || true
+    [[ -n "$want" ]] || return 0
+    sleep 0.5
+    session_hyprctl binds 2>/dev/null | grep -qF "description: $want" && return 0
+  done
+  warn "Hyprland was reloaded, but no bind described \"$want\" came back in the"
+  warn "running session. The config on disk is right; the session has not taken"
+  warn "it. From your own session (not an agent shell), run:  hyprctl reload"
+}
 
 # --- --check -----------------------------------------------------------------
 # Three questions, because answering only the first is how this shipped
@@ -207,6 +250,19 @@ if [[ "$CHECK" == 1 ]]; then
     # surprise.
     if ! grep -rqE "$TOGGLE_KEY_RE" "$HYPR_DIR" --include='*.lua' 2>/dev/null; then
       NOTES+=("Nothing in $HYPR_DIR binds $TOGGLE_KEY. Either your config already uses it (the installer reports the conflict rather than doubling up) or you unbound it. Open the launcher from anywhere with: omarchy-launcher")
+    elif grep -rqF "description = \"$TOGGLE_DESC\"" "$HYPR_DIR" --include='*.lua' 2>/dev/null; then
+      # The bind being right in the file is not the same as the key working:
+      # Hyprland only picks up a config change on reload, and on 2026-12-04 the
+      # bind was correct on disk while $TOGGLE_KEY did nothing in the running
+      # session. Ask the compositor, not the file. If the compositor cannot be
+      # reached from here at all, that is this shell's limitation and not a
+      # fault in the install, so it is a note rather than a failure.
+      LIVE_BINDS="$(session_hyprctl binds 2>/dev/null || true)"
+      if [[ -z "$LIVE_BINDS" ]]; then
+        NOTES+=("Could not ask the running Hyprland whether $TOGGLE_KEY is bound (no hyprctl, or no reachable session from this shell). The config is correct; if the key does nothing, run: hyprctl reload")
+      elif ! grep -qF "description: $TOGGLE_DESC" <<<"$LIVE_BINDS"; then
+        STALE+=("$TOGGLE_KEY is bound in $HYPR_DIR but NOT in the running session — the key does nothing until Hyprland reloads. Run: hyprctl reload")
+      fi
     fi
     # Another config root wiring up the launcher is a second session profile,
     # not a fault in this one — but its categories have moved into this
@@ -371,11 +427,13 @@ if [[ "$DE" == hyprland ]]; then
       lua_block "$HYPR_DIR/custom/keybinds.lua" \
         "-- $TOGGLE_KEY is taken by this config, so the launcher has no toggle bind." \
         '-- Add one on a free key here; the daemon itself is started in execs.lua.'
+      WROTE_TOGGLE=""
     else
       lua_block "$HYPR_DIR/custom/keybinds.lua" \
-        "hl.bind(\"$TOGGLE_KEY\", hl.dsp.exec_cmd(\"$BIN_DIR/omarchy-launcher\"), { description = \"App launcher (categories)\" })"
+        "hl.bind(\"$TOGGLE_KEY\", hl.dsp.exec_cmd(\"$BIN_DIR/omarchy-launcher\"), { description = \"$TOGGLE_DESC\" })"
+      WROTE_TOGGLE="$TOGGLE_DESC"
     fi
-    [[ -z "$REFERENCE" ]] && command -v hyprctl >/dev/null && hyprctl reload >/dev/null 2>&1 || true
+    hypr_reload_and_verify "$WROTE_TOGGLE"
   elif grep -q "hl\." "$LUA"; then
     # Flat layout: the user's binds live in hyprland.lua itself.
     #
@@ -394,13 +452,13 @@ if [[ "$DE" == hyprland ]]; then
         "-- $TOGGLE_KEY is taken by this config, so the launcher has no toggle bind." \
         '-- Add one on a free key; the daemon is started by the line below.' \
         "hl.exec_cmd(\"$BIN_DIR/omarchy-launcher daemon\")"
-      [[ -z "$REFERENCE" ]] && command -v hyprctl >/dev/null && hyprctl reload >/dev/null 2>&1 || true
+      hypr_reload_and_verify
     else
       log "Adding the $TOGGLE_KEY toggle and autostart to $LUA"
       lua_block "$LUA" \
         "hl.exec_cmd(\"$BIN_DIR/omarchy-launcher daemon\")" \
-        "hl.bind(\"$TOGGLE_KEY\", hl.dsp.exec_cmd(\"$BIN_DIR/omarchy-launcher\"), { description = \"App launcher (categories)\" })"
-      [[ -z "$REFERENCE" ]] && command -v hyprctl >/dev/null && hyprctl reload >/dev/null 2>&1 || true
+        "hl.bind(\"$TOGGLE_KEY\", hl.dsp.exec_cmd(\"$BIN_DIR/omarchy-launcher\"), { description = \"$TOGGLE_DESC\" })"
+      hypr_reload_and_verify "$TOGGLE_DESC"
     fi
   else
     warn "$LUA does not look like a Lua config this script can extend."
