@@ -333,6 +333,8 @@ fi
 # --- deploy ------------------------------------------------------------------
 log "Deploying the omarchy-launcher"
 install -Dm755 "$SELF/omarchy-launcher" "$BIN_DIR/omarchy-launcher"
+# The helper the panel's right-click "Delete (uninstall)" opens in a terminal.
+install -Dm755 "$SELF/omarchy-app-uninstall" "$BIN_DIR/omarchy-app-uninstall"
 install -Dm644 "$SELF/shell.qml"        "$QS_DIR/shell.qml"
 # Never clobber an existing (user-edited) categories file; only seed it if absent.
 if [[ ! -f "$CFG_DIR/categories.json" ]]; then

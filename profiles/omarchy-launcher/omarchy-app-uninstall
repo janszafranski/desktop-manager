@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# omarchy-app-uninstall <desktop-id> [display-name]
+#
+# Invoked by the launcher's right-click "Delete (uninstall)" action, inside a terminal, so that
+# every prompt — the confirm, and sudo's password — is visible and answered by hand. It works out
+# whether the app is a Flatpak or a native (pacman/AUR) package and uninstalls it; it never removes
+# anything without the user saying yes.
+set -uo pipefail
+
+id="${1:-}"; name="${2:-$id}"
+[ -n "$id" ] || { echo "usage: omarchy-app-uninstall <desktop-id> [name]"; exit 2; }
+
+say(){ printf '%s\n' "$*"; }
+pause(){ printf '\nPress Enter to close this window… '; read -r _ || true; }
+
+# 1) Flatpak? Ask flatpak directly — more reliable than guessing from the .desktop path.
+if command -v flatpak >/dev/null 2>&1 && flatpak info "$id" >/dev/null 2>&1; then
+    say "\"$name\" is a Flatpak application ($id)."
+    say "Running: flatpak uninstall $id"
+    say ""
+    flatpak uninstall "$id"; rc=$?
+    if [ $rc -eq 0 ]; then say ""; say "Uninstalled."; else say ""; say "flatpak exited with $rc (nothing changed if you answered no)."; fi
+    pause; exit $rc
+fi
+
+# 2) Native package — find the .desktop file, then ask pacman which package owns it.
+desktop=""
+for d in "$HOME/.local/share/applications" /usr/local/share/applications /usr/share/applications \
+         "$HOME/.local/share/flatpak/exports/share/applications" /var/lib/flatpak/exports/share/applications; do
+    [ -f "$d/$id.desktop" ] && { desktop="$d/$id.desktop"; break; }
+done
+if [ -z "$desktop" ]; then
+    desktop=$(find "$HOME/.local/share/applications" /usr/share/applications /usr/local/share/applications \
+              -maxdepth 1 -iname "$id.desktop" 2>/dev/null | head -1)
+fi
+
+if [ -z "$desktop" ]; then
+    say "Could not find a .desktop file for \"$name\" ($id)."
+    say "It may be an AppImage, a script, or a Flatpak that isn't installed — nothing to uninstall automatically."
+    pause; exit 1
+fi
+
+if command -v pacman >/dev/null 2>&1; then
+    pkg=$(pacman -Qoq "$desktop" 2>/dev/null | head -1)
+    if [ -n "$pkg" ]; then
+        say "\"$name\" belongs to the package: $pkg"
+        say "  $desktop"
+        say ""
+        printf 'Uninstall %s with  sudo pacman -Rns %s ?  [y/N] ' "$pkg" "$pkg"
+        read -r ans
+        case "$ans" in
+            y|Y|yes|YES)
+                sudo pacman -Rns "$pkg"; rc=$?
+                if [ $rc -eq 0 ]; then say ""; say "Uninstalled $pkg."; else say ""; say "pacman exited with $rc."; fi
+                pause; exit $rc ;;
+            *) say "Cancelled."; pause; exit 0 ;;
+        esac
+    fi
+    say "No installed package owns $desktop."
+    say "Nothing to uninstall automatically (AppImage / manually-placed / built-from-source?)."
+    pause; exit 1
+fi
+
+say "No supported package manager (flatpak / pacman) found."
+pause; exit 1

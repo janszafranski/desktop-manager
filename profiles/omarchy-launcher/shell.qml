@@ -60,6 +60,17 @@ ShellRoot {
     // Selected row of whatever `rows` currently holds.
     property int index: 0
 
+    // ---- right-click "add to…" menu ----------------------------------------
+    // Right-clicking an app row files it away without launching it. The menu commits one change
+    // straight to categories.json (see quickAdd* below), not through the App List Config draft:
+    // there is nothing to preview and no Save to press — the click is the edit.
+    property var ctxApp: null          // the desktop entry the menu is acting on
+    property bool ctxOpen: false
+    property real ctxX: 0              // menu top-left, in ctxLayer (window) coordinates
+    property real ctxY: 0
+    property string ctxMode: "root"   // "root" | "folders" | "new"
+    property string toast: ""         // transient confirmation line
+
     // categories.json contents
     property var cats: []
     property string defaultCategoryId: ""
@@ -250,6 +261,16 @@ ShellRoot {
     // no folder because you are already standing inside it.
     readonly property var folderCats: cats.filter(x => x.id !== defaultCategoryId)
     readonly property var defaultCat: cats.find(x => x.id === defaultCategoryId) ?? (cats.length > 0 ? cats[0] : null)
+
+    // Categories the right-click "Add to folder" list offers: every hand-curated folder except
+    // the default one (which has its own "Save to …" entry) and "All Apps", which is a live view
+    // of everything (`"all": true`) and so has no `apps` list to add to.
+    readonly property var ctxFolderCats: cats.filter(x => x.all !== true && x.id !== defaultCategoryId)
+
+    // The inverse: the folders the right-clicked app is currently in — what "Remove from folder"
+    // offers. Includes Favourites and any folder it belongs to, whether pinned explicitly or pulled
+    // in by an xdgCategories rule; "All Apps" is excluded (there is nothing to remove it from).
+    readonly property var ctxMemberCats: ctxApp ? cats.filter(x => x.all !== true && catContains(x, ctxApp)) : []
 
     // ------------------------------------------------------------------- apps
     readonly property var allApps: {
@@ -1175,6 +1196,147 @@ ShellRoot {
         }
     }
 
+    // ------------------------------------------- quick add (right-click menu)
+    // persistCats is saveConfig's category half, factored out so the right-click menu writes the
+    // file exactly as the config window does: same preamble, same key order via cleanCat. It does
+    // NOT touch appearance.json or the editor draft — a right-click is one committed category edit.
+    function persistCats(list, defId) {
+        const obj = ({});
+        if (catsPreamble._readme !== undefined)
+            obj._readme = catsPreamble._readme;
+        obj.version = catsPreamble.version ?? 1;
+        obj.defaultCategory = defId ?? defaultCategoryId;
+        obj.categories = list.map(cleanCat);
+        catsFile.setText(JSON.stringify(obj, null, 2) + "\n");
+        // FileView.setText does NOT re-fire onLoaded for its own write (self-writes aren't watched),
+        // so the parsed `cats` the launcher renders from would stay stale until some *external* edit —
+        // a newly added folder would not appear, an added/removed app would not update its count.
+        // Adopt the written state now. obj.categories is the same shape onLoaded would produce
+        // (cleanCat always yields id+name), so an external reload later is a harmless no-op.
+        root.cats = obj.categories;
+        root.defaultCategoryId = obj.defaultCategory;
+    }
+
+    // Like dNewId, but unique against the live `cats` rather than the editor's draft.
+    function quickNewId(name) {
+        let base = String(name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+        if (!base)
+            base = "category";
+        let id = base;
+        let n = 2;
+        while (cats.some(c => c.id === id))
+            id = base + "-" + (n++);
+        return id;
+    }
+
+    function showToast(msg) {
+        toast = msg;
+        toastTimer.restart();
+    }
+
+    // Whether `app` already shows up in `cat` — explicitly pinned or pulled in by an
+    // xdgCategories rule — so the menu can tick it and skip a redundant write.
+    function catContains(cat, app) {
+        return !!cat && !!app && appsFor(cat).some(a => a.id === app.id);
+    }
+
+    function quickAddToCategory(app, catId) {
+        if (!app || !catId)
+            return;
+        const list = JSON.parse(JSON.stringify(cats));
+        const cat = list.find(x => x.id === catId);
+        if (!cat || cat.all === true)
+            return;
+        if (catContains(cat, app)) {
+            showToast(app.name + " is already in " + cat.name);
+            return;
+        }
+        const norm = s => String(s).toLowerCase().replace(/\.desktop$/, "");
+        cat.apps = (cat.apps ?? []).slice();
+        if (!cat.apps.some(a => norm(a) === norm(app.id)))
+            cat.apps.push(app.id);
+        // An auto-filled category can carry an `exclude` that holds this very app out; adding it by
+        // hand means it, so drop any matching exclusion rather than have it fight the new entry.
+        if (Array.isArray(cat.exclude))
+            cat.exclude = cat.exclude.filter(e => norm(e) !== norm(app.id));
+        persistCats(list);
+        showToast("Added " + app.name + " to " + cat.name);
+    }
+
+    function quickAddToNewCategory(app, name) {
+        const nm = String(name ?? "").trim();
+        if (!app || !nm)
+            return;
+        const list = JSON.parse(JSON.stringify(cats));
+        list.push({
+            id: quickNewId(nm),
+            name: nm,
+            icon: "folder",
+            apps: [app.id]
+        });
+        persistCats(list);
+        showToast("Created " + nm + " — added " + app.name);
+    }
+
+    function quickRemoveFromCategory(app, catId) {
+        if (!app || !catId)
+            return;
+        const list = JSON.parse(JSON.stringify(cats));
+        const cat = list.find(x => x.id === catId);
+        if (!cat || cat.all === true)
+            return;
+        const norm = s => String(s).toLowerCase().replace(/\.desktop$/, "");
+        // Drop any explicit pin…
+        if (Array.isArray(cat.apps))
+            cat.apps = cat.apps.filter(a => norm(a) !== norm(app.id));
+        // …and if an xdgCategories rule would still pull it back in on the next index, add an
+        // exclude so it actually leaves — the same thing the config window does for auto-filled rows.
+        const autoMatch = (cat.xdgCategories ?? []).some(w => (app.categories ?? []).indexOf(w) >= 0);
+        if (autoMatch) {
+            cat.exclude = (cat.exclude ?? []).slice();
+            if (!cat.exclude.some(e => norm(e) === norm(app.id)))
+                cat.exclude.push(app.id);
+        }
+        persistCats(list);
+        showToast("Removed " + app.name + " from " + cat.name);
+    }
+
+    // Uninstall the app from the system. Destructive and privilege-dependent, so it is never done
+    // silently from a layer surface: it opens a terminal running the helper, which works out the
+    // package manager (flatpak / pacman), asks to confirm, and runs sudo there, in full view.
+    function uninstallApp(app) {
+        if (!app)
+            return;
+        const name = String(app.name ?? app.id);
+        Quickshell.execDetached(["sh", "-c",
+            'for t in kitty alacritty foot konsole wezterm xterm; do ' +
+            'command -v "$t" >/dev/null 2>&1 && exec "$t" -e "$HOME/.local/bin/omarchy-app-uninstall" "$1" "$2"; ' +
+            'done; notify-send "omarchy-launcher" "No terminal found to run the uninstaller" 2>/dev/null',
+            "sh", String(app.id), name]);
+        closeCtx();
+        close();   // drop the launcher so the terminal it just spawned is actually visible
+    }
+
+    function openCtx(app, x, y) {
+        ctxApp = app;
+        ctxX = x;
+        ctxY = y;
+        ctxMode = "root";
+        ctxOpen = true;
+    }
+
+    function closeCtx() {
+        ctxOpen = false;
+        ctxApp = null;
+        ctxMode = "root";
+    }
+
+    Timer {
+        id: toastTimer
+        interval: 1700
+        onTriggered: root.toast = ""
+    }
+
     // Colours offered for "custom", taken straight out of Caelestia's generated scheme — picking
     // one is how you match the desktop theme by hand rather than by guessing a hex.
     readonly property var swatchKeys: ["primary", "secondary", "tertiary", "primaryContainer", "secondaryContainer", "tertiaryContainer", "onSurface", "outline", "surfaceContainerHighest", "error"]
@@ -1367,6 +1529,16 @@ ShellRoot {
                         }
 
                         Keys.onPressed: event => {
+                            // While the right-click menu is up it owns the keyboard: Esc closes it,
+                            // everything else is swallowed so arrows/Enter don't drive the list
+                            // behind it. (In "new folder" mode the name field has focus and takes
+                            // keys before this handler ever runs.)
+                            if (root.ctxOpen) {
+                                if (event.key === Qt.Key_Escape)
+                                    root.closeCtx();
+                                event.accepted = true;
+                                return;
+                            }
                             switch (event.key) {
                             case Qt.Key_Escape:
                                 if (input.text.length > 0)
@@ -1655,9 +1827,21 @@ ShellRoot {
                                     id: rowMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     cursorShape: Qt.PointingHandCursor
                                     onPositionChanged: root.index = rowRoot.index
-                                    onClicked: {
+                                    onClicked: mouse => {
+                                        // Right-click files an app away without launching it. Only
+                                        // real apps have anywhere to go — folders and the config row
+                                        // right-click to nothing.
+                                        if (mouse.button === Qt.RightButton) {
+                                            if (rowRoot.modelData.kind === "app") {
+                                                root.index = rowRoot.index;
+                                                const p = mapToItem(ctxLayer, mouse.x, mouse.y);
+                                                root.openCtx(rowRoot.modelData.app, p.x, p.y);
+                                            }
+                                            return;
+                                        }
                                         root.activate(rowRoot.modelData);
                                         input.text = root.query;
                                         input.forceActiveFocus();
@@ -1704,6 +1888,381 @@ ShellRoot {
                         }
                     }
                 }
+
+                // A transient confirmation for the right-click "add to…" actions, floated over
+                // the list bottom so it doesn't reflow the rows the way the notice line would.
+                Rectangle {
+                    id: toastPill
+                    visible: opacity > 0
+                    opacity: root.toast.length > 0 ? 1 : 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Math.round(18 * card.mScale)
+                    width: Math.min(parent.width - 32, toastText.implicitWidth + 28)
+                    height: toastText.implicitHeight + 16
+                    radius: height / 2
+                    color: root.colBg
+                    border.width: 1
+                    border.color: root.colAccent
+
+                    Behavior on opacity {
+                        NumberAnimation {
+                            duration: 150
+                        }
+                    }
+
+                    Text {
+                        id: toastText
+                        anchors.centerIn: parent
+                        width: toastPill.width - 24
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        text: root.toast
+                        color: root.colText
+                        font.family: root.uiFont
+                        font.pixelSize: Math.round(13 * card.fScale)
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------- right-click menu
+        // Drawn after the card, so it layers above it. Its actions write categories.json directly
+        // through root.quickAdd*; the file watcher then reloads `cats` and the launcher repaints.
+        Item {
+            id: ctxLayer
+            anchors.fill: parent
+
+            // Any press outside the menu dismisses it.
+            MouseArea {
+                anchors.fill: parent
+                visible: root.ctxOpen
+                enabled: root.ctxOpen
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onPressed: root.closeCtx()
+            }
+
+            Rectangle {
+                id: ctxMenu
+                visible: root.ctxOpen
+                readonly property int pad: 8
+                width: Math.round(236 * card.mScale)
+                // Clamp inside the window so a right-click near an edge still shows the whole menu.
+                x: Math.max(pad, Math.min(root.ctxX, ctxLayer.width - width - pad))
+                y: Math.max(pad, Math.min(root.ctxY, ctxLayer.height - height - pad))
+                height: ctxCol.height + 10
+                color: root.colBg
+                border.width: 2
+                border.color: root.colBorder
+
+                // Swallow presses on the menu body so the click-away layer underneath stays quiet.
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                }
+
+                // Hand the keyboard back to the search field once the menu is gone.
+                onVisibleChanged: if (!visible) input.forceActiveFocus()
+
+                Column {
+                    id: ctxCol
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 5
+                    spacing: 0
+
+                    // which app this menu is acting on
+                    Item {
+                        width: parent.width
+                        height: Math.round(28 * card.mScale)
+
+                        Text {
+                            anchors.fill: parent
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 12
+                            verticalAlignment: Text.AlignVCenter
+                            text: root.ctxApp ? root.ctxApp.name : ""
+                            elide: Text.ElideRight
+                            color: root.colSubtle
+                            font.family: root.uiFont
+                            font.pixelSize: Math.round(12 * card.fScale)
+                        }
+                    }
+
+                    Rectangle {
+                        x: 10
+                        width: parent.width - 20
+                        height: 1
+                        color: root.colBorder
+                        opacity: 0.4
+                    }
+
+                    // root: the three choices
+                    Column {
+                        width: parent.width
+                        visible: root.ctxMode === "root"
+
+                        CtxItem {
+                            label: "Save to " + (root.defaultCat ? root.defaultCat.name : "Favourites")
+                            symbol: "favorite"
+                            trailing: root.catContains(root.defaultCat, root.ctxApp) ? "check" : ""
+                            onTriggered: {
+                                root.quickAddToCategory(root.ctxApp, root.defaultCategoryId);
+                                root.closeCtx();
+                            }
+                        }
+                        CtxItem {
+                            label: "Add to folder"
+                            symbol: "folder"
+                            trailing: "chevron_right"
+                            onTriggered: root.ctxMode = "folders"
+                        }
+                        CtxItem {
+                            label: "Add to new folder…"
+                            symbol: "create_new_folder"
+                            onTriggered: root.ctxMode = "new"
+                        }
+
+                        // the destructive half, under its own hairline
+                        Rectangle {
+                            x: 10
+                            width: parent.width - 20
+                            height: 1
+                            color: root.colBorder
+                            opacity: 0.4
+                        }
+                        CtxItem {
+                            // only offered when the app is actually in a folder it can leave
+                            visible: root.ctxMemberCats.length > 0
+                            label: "Remove from folder"
+                            symbol: "folder_off"
+                            trailing: "chevron_right"
+                            onTriggered: root.ctxMode = "remove"
+                        }
+                        CtxItem {
+                            label: "Delete (uninstall)…"
+                            symbol: "delete"
+                            onTriggered: root.ctxMode = "delete"
+                        }
+                    }
+
+                    // folders: pick an existing category
+                    Column {
+                        width: parent.width
+                        visible: root.ctxMode === "folders"
+
+                        CtxItem {
+                            label: "Back"
+                            symbol: "chevron_left"
+                            dim: true
+                            onTriggered: root.ctxMode = "root"
+                        }
+                        Repeater {
+                            model: root.ctxFolderCats
+                            CtxItem {
+                                required property var modelData
+                                label: modelData.name
+                                symbol: modelData.icon ?? "folder"
+                                trailing: root.catContains(modelData, root.ctxApp) ? "check" : ""
+                                onTriggered: {
+                                    root.quickAddToCategory(root.ctxApp, modelData.id);
+                                    root.closeCtx();
+                                }
+                            }
+                        }
+                        CtxItem {
+                            visible: root.ctxFolderCats.length === 0
+                            label: "No other folders yet"
+                            dim: true
+                        }
+                    }
+
+                    // new: type a name, Enter creates the folder with this app in it
+                    Column {
+                        width: parent.width
+                        visible: root.ctxMode === "new"
+
+                        CtxItem {
+                            label: "Back"
+                            symbol: "chevron_left"
+                            dim: true
+                            onTriggered: {
+                                root.ctxMode = "root";
+                                input.forceActiveFocus();
+                            }
+                        }
+                        Item {
+                            width: parent.width
+                            height: Math.round(42 * card.mScale)
+
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                anchors.topMargin: 2
+                                anchors.bottomMargin: 8
+                                color: "transparent"
+                                border.width: 1
+                                border.color: root.colBorder
+
+                                TextInput {
+                                    id: ctxNewName
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    verticalAlignment: Text.AlignVCenter
+                                    clip: true
+                                    color: root.colText
+                                    selectionColor: root.colAccent
+                                    selectedTextColor: root.colOnAccent
+                                    font.family: root.uiFont
+                                    font.pixelSize: Math.round(14 * card.fScale)
+
+                                    // Take the caret when this field appears with a clean buffer.
+                                    onVisibleChanged: {
+                                        if (visible) {
+                                            text = "";
+                                            forceActiveFocus();
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: ctxNewName.text.length === 0
+                                        text: "New folder name…"
+                                        color: root.colSubtle
+                                        font: ctxNewName.font
+                                    }
+
+                                    Keys.onPressed: e => {
+                                        if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+                                            root.quickAddToNewCategory(root.ctxApp, ctxNewName.text);
+                                            root.closeCtx();
+                                            e.accepted = true;
+                                        } else if (e.key === Qt.Key_Escape) {
+                                            root.ctxMode = "root";
+                                            input.forceActiveFocus();
+                                            e.accepted = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // remove: pick which of the app's folders to take it out of
+                    Column {
+                        width: parent.width
+                        visible: root.ctxMode === "remove"
+
+                        CtxItem {
+                            label: "Back"
+                            symbol: "chevron_left"
+                            dim: true
+                            onTriggered: root.ctxMode = "root"
+                        }
+                        Repeater {
+                            model: root.ctxMemberCats
+                            CtxItem {
+                                required property var modelData
+                                label: modelData.name
+                                symbol: modelData.icon ?? "folder"
+                                trailing: "close"
+                                onTriggered: {
+                                    root.quickRemoveFromCategory(root.ctxApp, modelData.id);
+                                    root.closeCtx();
+                                }
+                            }
+                        }
+                        CtxItem {
+                            visible: root.ctxMemberCats.length === 0
+                            label: "Not in any folder"
+                            dim: true
+                        }
+                    }
+
+                    // delete: a guarded confirm before the system uninstall
+                    Column {
+                        width: parent.width
+                        visible: root.ctxMode === "delete"
+
+                        CtxItem {
+                            label: "Back"
+                            symbol: "chevron_left"
+                            dim: true
+                            onTriggered: root.ctxMode = "root"
+                        }
+                        Item {
+                            width: parent.width
+                            height: delCol.height + 14
+
+                            Column {
+                                id: delCol
+                                x: 14
+                                width: parent.width - 28
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.WordWrap
+                                    text: "Uninstall " + (root.ctxApp ? root.ctxApp.name : "") + "?"
+                                    color: root.colText
+                                    font.family: root.uiFont
+                                    font.pixelSize: Math.round(13 * card.fScale)
+                                }
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.WordWrap
+                                    text: "Removes it from your system. Opens a terminal to confirm and, if needed, enter your password."
+                                    color: root.colSubtle
+                                    font.family: root.uiFont
+                                    font.pixelSize: Math.round(11 * card.fScale)
+                                }
+                                Rectangle {
+                                    width: parent.width
+                                    height: Math.round(30 * card.mScale)
+                                    radius: 0
+                                    color: delBtn.containsMouse ? Qt.rgba(root.colError.r, root.colError.g, root.colError.b, 0.25) : Qt.rgba(root.colError.r, root.colError.g, root.colError.b, 0.12)
+                                    border.width: 1
+                                    border.color: Qt.rgba(root.colError.r, root.colError.g, root.colError.b, 0.6)
+
+                                    Behavior on color {
+                                        ColorAnimation {
+                                            duration: 90
+                                        }
+                                    }
+
+                                    Row {
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Text {
+                                            text: "delete"
+                                            font.family: root.iconFont
+                                            font.pixelSize: Math.round(15 * card.fScale)
+                                            color: root.colError
+                                        }
+                                        Text {
+                                            text: "Uninstall"
+                                            font.family: root.uiFont
+                                            font.pixelSize: Math.round(13 * card.fScale)
+                                            color: root.colError
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: delBtn
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.uninstallApp(root.ctxApp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1714,6 +2273,73 @@ ShellRoot {
     // Deliberately landscape and roomy, the opposite of the launcher: this is a thing you sit in
     // for a minute, not a thing you flash open. It borrows every colour from the same live scheme,
     // so it is recognisably part of the launcher without pretending to be the same shape.
+
+    // One row of the right-click menu: a leading Material symbol, a label, and an optional
+    // trailing symbol (a chevron into a submenu, or a tick for "already filed here").
+    component CtxItem: Rectangle {
+        id: ci
+
+        property string label: ""
+        property string symbol: ""      // leading icon
+        property string trailing: ""    // trailing icon (chevron / check)
+        property bool dim: false        // the muted "Back" row
+        signal triggered
+
+        width: parent ? parent.width : 0
+        height: Math.round(34 * card.mScale)
+        color: ciMouse.containsMouse ? root.colHover : "transparent"
+
+        Behavior on color {
+            ColorAnimation {
+                duration: 90
+            }
+        }
+
+        Text {
+            id: ciIcon
+            visible: ci.symbol.length > 0
+            anchors.left: parent.left
+            anchors.leftMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: ci.symbol
+            font.family: root.iconFont
+            font.pixelSize: Math.round(17 * card.fScale)
+            color: ci.dim ? root.colSubtle : root.colAccent
+        }
+
+        Text {
+            anchors.left: ciIcon.visible ? ciIcon.right : parent.left
+            anchors.leftMargin: ciIcon.visible ? 10 : 14
+            anchors.right: ciTrail.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            text: ci.label
+            elide: Text.ElideRight
+            color: ci.dim ? root.colSubtle : root.colText
+            font.family: root.uiFont
+            font.pixelSize: Math.round(14 * card.fScale)
+        }
+
+        Text {
+            id: ciTrail
+            visible: ci.trailing.length > 0
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: ci.trailing
+            font.family: root.iconFont
+            font.pixelSize: Math.round(16 * card.fScale)
+            color: root.colSubtle
+        }
+
+        MouseArea {
+            id: ciMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: ci.triggered()
+        }
+    }
 
     component CfgButton: Rectangle {
         id: btn
