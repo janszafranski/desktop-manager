@@ -360,6 +360,32 @@ has exactly one scrollbar (the card grid's), and that the Apps list is tall
 enough for its rows rather than squeezed behind a second one. It skips itself
 if broadwayd is not installed.
 
+### Checking the type-to-open gate
+
+`profiles/omarchy-launcher/typeopen-gate-test.lua` loads the bundled
+`files/config/hypr/hyprland.lua` the way Hyprland does, against a mock `hl` API,
+and asserts the launcher's arm/disarm decisions without a compositor — 14 cases
+covering a bare desktop, an open window, the scratchpad, the launcher's own
+exclusive layer, and the keyboard-claim handling (stale claims, unmapped
+claimants, stray whitespace, a blanked claim, a claim landing between ticks).
+Needs `lua`, nothing else:
+
+```bash
+lua profiles/omarchy-launcher/typeopen-gate-test.lua
+```
+
+It gates on the **bundled** config, so a green run says something about what
+`./scripts/install.sh files` would deploy rather than about whatever happens to
+be installed here. To check the live config has not drifted away from the
+bundle, point it at the installed file:
+
+```bash
+HOME_HYPR=~/.config/hypr/hyprland.lua lua profiles/omarchy-launcher/typeopen-gate-test.lua
+```
+
+If that one passes and the default run fails, the snapshot is behind the
+machine — refresh it with `./scripts/collect.sh` (below).
+
 The `files` stage **applies live** when run inside a Plasma session: it stops
 plasmashell before deploying (so a running shell can't overwrite the restored
 panel layout on the next logout), then re-applies the colour scheme, reconfigures
