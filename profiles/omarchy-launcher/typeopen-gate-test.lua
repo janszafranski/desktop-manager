@@ -1,14 +1,23 @@
--- Drives the real ~/.config/hypr/hyprland.lua type-to-open gate against a mock `hl` API,
--- so the arm/disarm decisions can be asserted without a compositor.
+-- Drives the type-to-open gate against a mock `hl` API, so the arm/disarm decisions can be
+-- asserted without a compositor.
 --
---   lua typeopen_gate_test.lua
+--   lua typeopen-gate-test.lua
 --
 -- The config is loaded exactly as Hyprland loads it: everything it touches is auto-stubbed,
 -- except the handful of calls the gate actually reasons about (get_active_workspace,
 -- get_active_special_workspace, get_layers), the 62 letter binds, and the 150 ms timer —
 -- those are captured so the test can set up a world and then tick the state machine.
+--
+-- By default this gates on the config IN THIS REPO (files/config/hypr/hyprland.lua, the copy
+-- scripts/install.sh deploys and scripts/collect.sh refreshes), not on whatever happens to be
+-- installed — otherwise a green run says nothing about what anyone else would get. Point it at
+-- the live config to check the installed state has not drifted:
+--
+--   HOME_HYPR=~/.config/hypr/hyprland.lua lua typeopen-gate-test.lua
 
-local CONFIG = os.getenv("HOME_HYPR") or "/home/jan/.config/hypr/hyprland.lua"
+-- Resolved from the script's own path, so the test runs from any working directory.
+local SELF = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]+$") or "."
+local CONFIG = os.getenv("HOME_HYPR") or (SELF .. "/../../files/config/hypr/hyprland.lua")
 
 -- ---------------------------------------------------------------- mock world
 local world = {
