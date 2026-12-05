@@ -30,6 +30,11 @@ install -Dm644 "$SELF/test_webplus_import.py" "$DATA/webcreator/test_webplus_imp
 # it — the Startup Assistant just falls back to the three design templates —
 # so this is installed beside the app, not demanded by it.
 install -Dm644 "$SELF/serif-templates.json" "$DATA/webcreator/serif-templates.json"
+# Help ▸ Quick Start Guide opens this from beside the app, and the page pulls
+# both images in by relative src=, so all three have to land in one directory.
+install -Dm644 "$SELF/quickstart.html" "$DATA/webcreator/quickstart.html"
+install -Dm644 "$SELF/banner.png" "$DATA/webcreator/banner.png"
+install -Dm644 "$SELF/guide_example_site.png" "$DATA/webcreator/guide_example_site.png"
 
 log "Installing the launcher"
 install -d "$BIN"
