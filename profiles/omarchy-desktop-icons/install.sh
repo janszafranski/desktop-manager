@@ -73,6 +73,7 @@ fi
 # different directories in this session.
 if [ "$CHECK" = 1 ]; then
     STALE=()
+    NOTES=()   # true, worth saying, but not this session's problem
 
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/odi-check.XXXXXX")"
     trap 'rm -rf "$WORK"' EXIT
@@ -122,8 +123,18 @@ if [ "$CHECK" = 1 ]; then
     if [ -L "$CONFDIR" ]; then
         STALE+=("$CONFDIR is a symlink to $(readlink -f -- "$CONFDIR") — a stopgap, not an install; re-run ./install.sh")
     fi
+    # A layout in the wrong root is this check's problem only while the app has
+    # nothing to read: then ./install.sh migrates it, so saying so is correct.
+    # Once the live root holds a layout, xdg_session_paths_migrate deliberately
+    # keeps it and leaves the other copy alone — so re-running changes nothing
+    # and the leftover is a dead copy, not a failure. A check that reports a
+    # failure whose stated fix is a no-op is a check you learn to ignore, which
+    # is the whole disease this card is about.
     for orphan in "$XDGS_HOME"/.config*/omarchy-desktop-icons; do
-        if [ -e "$orphan" ] && [ ! -L "$orphan" ] && [ "$orphan" != "$CONFDIR" ]; then
+        [ -e "$orphan" ] && [ ! -L "$orphan" ] && [ "$orphan" != "$CONFDIR" ] || continue
+        if [ -e "$CONFDIR/config.json" ]; then
+            NOTES+=("$orphan is a leftover layout in a root nothing reads; the one you see is $CONFDIR/config.json. ./install.sh will not overwrite the live layout with it — compare them and delete the leftover yourself if you do not want it.")
+        else
             STALE+=("$orphan holds your icon layout in a root the app does not read (it reads $XDGS_CONFIG_HOME) — re-run ./install.sh to move it")
         fi
     done
@@ -132,6 +143,7 @@ if [ "$CHECK" = 1 ]; then
         echo "omarchy-desktop-icons matches this source and reads the icons you have:"
         xdg_session_paths_report
         printf '  %-14s %s\n' 'icons' "$CONFDIR"
+        for note in "${NOTES[@]+"${NOTES[@]}"}"; do printf '\nnote: %s\n' "$note"; done
         exit 0
     fi
 
@@ -147,6 +159,7 @@ if [ "$CHECK" = 1 ]; then
     done
     echo >&2
     xdg_session_paths_report >&2
+    for note in "${NOTES[@]+"${NOTES[@]}"}"; do printf '\nnote: %s\n' "$note" >&2; done
     echo >&2
     echo "Fix it with:  ./install.sh" >&2
     exit 1
