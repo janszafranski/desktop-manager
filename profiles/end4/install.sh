@@ -2,6 +2,13 @@
 # install.sh — add an "illogical-impulse" (end-4 dots) Hyprland + Quickshell
 # session next to your existing desktop, selectable at the SDDM login screen.
 #
+#   ./install.sh                     install into ~/.config-ii (the end-4 root)
+#   ./install.sh --where             print every destination, and what resolved it
+#   ./install.sh --check             report whether the profile is installed at
+#                                    that root, and whether anything was left in
+#                                    a root nothing reads
+#   ./install.sh --config-root DIR   install the profile into DIR instead
+#
 # KEY IDEA: end-4's shell is ALSO a Quickshell rice, so it would collide with
 # Caelestia (which owns ~/.config/hypr and ~/.config/quickshell). To keep BOTH,
 # this installs end-4 into an ISOLATED config tree at ~/.config-ii via
@@ -13,8 +20,7 @@
 #
 # WHICH CONFIG ROOT DOES THIS PROFILE TARGET?  (JAN-83)
 # -----------------------------------------------------
-# ~/.config-ii, always. It is set once below as II_CONFIG and it is deliberately
-# NOT resolved from the running session.
+# ~/.config-ii, and it is deliberately NOT resolved from the running session.
 #
 # This is one of the few installers we own where the JAN-78 rule — "resolve the
 # config root from the session that will read it" — is the WRONG rule. A session
@@ -24,9 +30,17 @@
 # session here and this script would install end-4 straight over the profile you
 # are currently in. ~/.config-ii exists *because* this script created it.
 #
-# The one destination that must still be resolved rather than assumed is the
-# systemd --user unit directory. See section 7, and read the comment there
-# before changing it.
+# "Fixed" is not the same as "$HOME/.config-ii", though, which is how it used to
+# be spelled. An agent run exports HOME into a /tmp sandbox that is deleted when
+# the run ends, so that spelling installed a complete, correct end-4 profile
+# into /tmp and exited 0. The root is now the declared relative path resolved
+# against the PASSWD home (see ../../scripts/profile-root.sh), overridable with
+# --config-root when you really do mean somewhere else. Jan chose this on
+# 2026-12-05; ~/.config-ii did not move.
+#
+# The one destination that must still be resolved from the live system rather
+# than declared is the systemd --user unit directory. See section 7, and read
+# the comment there before changing it.
 set -euo pipefail
 
 log()  { printf '\033[1;36m::\033[0m %s\n' "$*"; }
@@ -35,26 +49,122 @@ die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] && die "Run as your normal user, not root (uses sudo when needed)."
 
-II_CONFIG="$HOME/.config-ii"          # isolated XDG_CONFIG_HOME for end-4
-REPO_DIR="$HOME/src/dots-hyprland"    # where end-4's source is cloned
-WRAPPER="$HOME/.local/bin/start-hypr-ii"
-SESSION="/usr/share/wayland-sessions/hyprland-ii.desktop"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # this profile dir (asset source)
 
-# The config root above is fixed on purpose (see the header). The systemd
-# --user unit directory is not ours to assume, so it comes from the resolver.
-# Lives at the top of desktop-manager in-repo, next to the profile when the
-# profile is shipped on its own.
-for candidate in "$SCRIPT_DIR/../../scripts/xdg-session-paths.sh" "$SCRIPT_DIR/xdg-session-paths.sh"; do
-  if [[ -r "$candidate" ]]; then
-    # shellcheck source=../../scripts/xdg-session-paths.sh
-    . "$candidate"
-    break
-  fi
+CHECK=0
+WHERE=0
+PROFILE_CONFIG_ROOT_ARG=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check) CHECK=1 ;;
+    --where) WHERE=1 ;;
+    --config-root) shift; [[ $# -gt 0 ]] || die "--config-root needs a path"
+                   PROFILE_CONFIG_ROOT_ARG="$1" ;;
+    --config-root=*) PROFILE_CONFIG_ROOT_ARG="${1#*=}" ;;
+    -h|--help) sed -n '2,12p' "$(readlink -f "${BASH_SOURCE[0]}")"; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+
+# Two resolvers, two different jobs. xdg-session-paths.sh answers "where does
+# the LIVE system keep this?" (the passwd home, the systemd unit path);
+# profile-root.sh answers "which root does THIS PROFILE target?". Both live at
+# the top of desktop-manager in-repo, and next to the profile when the profile
+# is shipped on its own.
+for helper in xdg-session-paths.sh profile-root.sh; do
+  for candidate in "$SCRIPT_DIR/../../scripts/$helper" "$SCRIPT_DIR/$helper"; do
+    if [[ -r "$candidate" ]]; then
+      # shellcheck source=/dev/null
+      . "$candidate"
+      break
+    fi
+  done
 done
 command -v xdg_session_paths_resolve >/dev/null 2>&1 \
   || die "xdg-session-paths.sh not found next to this script"
+command -v profile_root_resolve >/dev/null 2>&1 \
+  || die "profile-root.sh not found next to this script"
 xdg_session_paths_resolve
+profile_root_resolve end4 .config-ii
+
+II_CONFIG="$PROFILE_CONFIG_HOME"              # isolated XDG_CONFIG_HOME for end-4
+REPO_DIR="$PROFILE_HOME/src/dots-hyprland"    # where end-4's source is cloned
+WRAPPER="$XDGS_BIN_DIR/start-hypr-ii"
+SESSION="/usr/share/wayland-sessions/hyprland-ii.desktop"
+# end-4's wrapper sets XDG_CONFIG_HOME but not XDG_STATE_HOME, so the session's
+# quickshell state stays in the default state root. That is a property of the
+# profile too, not of the shell running this script.
+STATE_HOME="$PROFILE_HOME/.local/state"
+UNIT="$XDGS_SYSTEMD_USER_DIR/openclaw-ai-bridge.service"
+
+if [[ "$WHERE" == 1 ]]; then
+  echo "end4 profile destinations:"
+  profile_root_report
+  echo
+  xdg_session_paths_report
+  echo
+  printf '  %-14s %s\n' 'end-4 config' "$II_CONFIG"
+  printf '  %-14s %s\n' 'source'       "$REPO_DIR"
+  printf '  %-14s %s\n' 'wrapper'      "$WRAPPER"
+  printf '  %-14s %s\n' 'session'      "$SESSION"
+  printf '  %-14s %s\n' 'bridge unit'  "$UNIT"
+  printf '  %-14s %s\n' 'qs state'     "$STATE_HOME/quickshell/states.json"
+  exit 0
+fi
+
+# --check: is this profile installed at the root it targets, and is anything of
+# it stranded in a root nothing reads? There is no reference-build --check here
+# (the shape the app installers use) because the install is end-4's own
+# interactive `./setup install` plus pacman and sudo — running it to compare
+# against would reinstall the profile, which is not what a check does.
+if [[ "$CHECK" == 1 ]]; then
+  BAD=()
+  [[ -f "$II_CONFIG/hypr/hyprland.lua" ]] \
+    || BAD+=("$II_CONFIG/hypr/hyprland.lua is missing — the end-4 session has no config to boot")
+  [[ -x "$WRAPPER" ]] || BAD+=("$WRAPPER is missing — the session entry has nothing to exec")
+  # The wrapper is what actually points the session at the root, so it, not
+  # this script's variable, is the authority on where end-4 will look. Ask it
+  # for its own answer rather than grepping for a literal: older wrappers wrote
+  # `XDG_CONFIG_HOME="$HOME/.config-ii"`, which is a different string and the
+  # same directory — the display manager runs the wrapper as the user, so $HOME
+  # is the passwd home there.
+  if [[ -f "$WRAPPER" ]]; then
+    wrapper_root="$(HOME="$PROFILE_HOME" bash -c "
+      $(grep -E '^(export )?XDG_CONFIG_HOME=' "$WRAPPER")
+      printf %s \"\$XDG_CONFIG_HOME\"" 2>/dev/null || true)"
+    [[ "$wrapper_root" == "$II_CONFIG" ]] \
+      || BAD+=("$WRAPPER points the session at ${wrapper_root:-nothing}, not $II_CONFIG — re-run ./install.sh")
+  fi
+  [[ -f "$SESSION" ]] || BAD+=("$SESSION is missing — the session will not appear at login")
+  if [[ -e "$UNIT" ]]; then
+    xdg_session_systemctl_user is-enabled openclaw-ai-bridge.service >/dev/null 2>&1 \
+      || BAD+=("$UNIT is installed but not enabled")
+  fi
+  # Config of ours sitting in another root is orphaned: the session will never
+  # read it, and the user's own edits may be in it.
+  while IFS= read -r root; do
+    [[ -e "$root/quickshell/ii" || -e "$root/illogical-impulse" ]] \
+      && BAD+=("$root holds end-4 config, but this profile reads $II_CONFIG")
+  done < <(profile_root_other_roots)
+
+  echo "end4 --check"
+  profile_root_report
+  printf '  %-14s %s\n' 'units' "$XDGS_SYSTEMD_USER_DIR ($XDGS_SYSTEMD_USER_DIR_SOURCE)"
+  echo
+  if [[ ${#BAD[@]} -eq 0 ]]; then
+    log "installed at $II_CONFIG, nothing stranded elsewhere"
+    exit 0
+  fi
+  for b in "${BAD[@]}"; do warn "$b"; done
+  exit 1
+fi
+
+# Installing a session you are not in is normal here, but say so: nothing you
+# just installed will appear until you log into it.
+if profile_root_is_other_session; then
+  log "Installing the end-4 profile into $II_CONFIG (your running session reads $XDGS_CONFIG_HOME)."
+fi
 
 # --- 0. prerequisites --------------------------------------------------------
 AUR=""
@@ -136,7 +246,7 @@ tmp="$(mktemp)"
 cat > "$tmp" <<EOF
 [Desktop Entry]
 Name=Hyprland (illogical-impulse)
-Comment=end-4 dots, isolated config tree ~/.config-ii
+Comment=end-4 dots, isolated config tree $II_CONFIG
 Exec=$WRAPPER
 Type=Application
 DesktopNames=Hyprland
@@ -156,7 +266,7 @@ rm -f "$tmp"
 # the tokenized URL on the clipboard), opens it in Floorp, then restores the
 # clipboard. That's why we bind a script, not a raw browser command.
 DASH_SRC="$SCRIPT_DIR/openclaw-dashboard.sh"
-DASH_DST="$HOME/.local/bin/openclaw-dashboard.sh"
+DASH_DST="$XDGS_BIN_DIR/openclaw-dashboard.sh"
 if [[ -f "$DASH_SRC" ]]; then
   install -Dm755 "$DASH_SRC" "$DASH_DST"
   log "Installed web Control UI launcher → $DASH_DST"
@@ -168,8 +278,8 @@ fi
 # end-4-tracked, so re-running the installer may overwrite this bind.
 KB="$II_CONFIG/hypr/hyprland/keybinds.lua"
 if [[ -f "$KB" ]] && ! grep -q 'OpenClaw web UI' "$KB"; then
-  printf '\n-- added by desktop-manager: launch OpenClaw web Control UI (tokenized). SUPER+O opens the flyout = the agent.\nhl.bind("SUPER + SHIFT + O", hl.dsp.exec_cmd("%s/.local/bin/openclaw-dashboard.sh"), { description = "Launch OpenClaw web UI" })\n' \
-    "$HOME" >> "$KB"
+  printf '\n-- added by desktop-manager: launch OpenClaw web Control UI (tokenized). SUPER+O opens the flyout = the agent.\nhl.bind("SUPER + SHIFT + O", hl.dsp.exec_cmd("%s"), { description = "Launch OpenClaw web UI" })\n' \
+    "$DASH_DST" >> "$KB"
   log "Added SUPER+SHIFT+O bind → $KB"
 fi
 # App finder on SUPER+Space. end-4's native SUPER-tap opens the overview+search;
@@ -208,7 +318,7 @@ fi
 # OpenClaw agent (memory + persona), not a raw model. Skipped if openclaw/node
 # aren't present.
 BRIDGE_SRC="$SCRIPT_DIR/openclaw-ai-bridge.js"
-BRIDGE_DST="$HOME/.local/bin/openclaw-ai-bridge.js"
+BRIDGE_DST="$XDGS_BIN_DIR/openclaw-ai-bridge.js"
 # DO NOT "fix" this to $II_CONFIG or $XDG_CONFIG_HOME. systemd --user unit files
 # are the one destination here that does NOT follow the session's config root.
 # pam_systemd starts the user manager at login, BEFORE any session sets
@@ -223,8 +333,9 @@ BRIDGE_DST="$HOME/.local/bin/openclaw-ai-bridge.js"
 #
 # link2ctl honoured $XDG_CONFIG_HOME for its unit and dropped it into a
 # directory systemd never enumerates (JAN-78). So: ask the manager (its own
-# UnitPath), don't hardcode and don't guess.
-UNIT="$XDGS_SYSTEMD_USER_DIR/openclaw-ai-bridge.service"
+# UnitPath), don't hardcode and don't guess. $UNIT is set from
+# $XDGS_SYSTEMD_USER_DIR at the top of this script, with the rest of the
+# destinations; `./install.sh --where` prints it and what resolved it.
 if command -v openclaw >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && [[ -f "$BRIDGE_SRC" ]]; then
   log "Installing OpenClaw AI flyout bridge…"
   install -Dm755 "$BRIDGE_SRC" "$BRIDGE_DST"
@@ -253,7 +364,7 @@ EOF
   # Register the "OpenClaw (me)" model in end-4's config and make it default.
   # Idempotent: config hot-reloads (watchChanges), so no shell restart needed.
   CFG="$II_CONFIG/illogical-impulse/config.json"
-  STATE="$HOME/.local/state/quickshell/states.json"
+  STATE="$STATE_HOME/quickshell/states.json"
   if command -v python3 >/dev/null 2>&1 && [[ -f "$CFG" ]]; then
     CFG="$CFG" STATE="$STATE" python3 - <<'PY' || warn "Could not register OpenClaw model; add it via the flyout settings."
 import json, os

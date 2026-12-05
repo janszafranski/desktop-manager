@@ -2,6 +2,12 @@
 # install.sh — add a "Caelestia" session (Hyprland + the Caelestia shell) next
 # to your existing KDE Plasma, selectable at the SDDM login screen.
 #
+#   ./install.sh                     install into ~/.config (the Caelestia root)
+#   ./install.sh --where             print every destination, and what resolved it
+#   ./install.sh --check             report whether the profile is installed at
+#                                    that root and agrees with itself
+#   ./install.sh --config-root DIR   install the profile into DIR instead
+#
 # Non-destructive to KDE: it only ADDS packages, a ~/.config/hypr config, and a
 # login session entry. Plasma stays your default and fallback.
 #
@@ -23,13 +29,22 @@
 # session would let this script write a Caelestia profile into ~/.config-ii and
 # overwrite end-4.
 #
-# Note the paths baked into the generated Lua (sections 2b/2d, e.g.
-# ~/.config/hypr/scripts/*.sh) must stay in step with HYPR below, or the config
-# we write points at scripts that are not there.
+# "Fixed" is not the same as "$HOME/.config", though, which is how it used to be
+# spelled. An agent run exports HOME into a /tmp sandbox that is deleted when
+# the run ends, so that spelling wrote a complete, correct, fully verified
+# Caelestia profile into /tmp/…/.config/hypr and exited 0. The root is now the
+# declared relative path resolved against the PASSWD home (see
+# ../../scripts/profile-root.sh), overridable with --config-root when you really
+# do mean somewhere else. Jan chose this on 2026-12-05; ~/.config did not move.
 #
-# The one destination that must still be resolved rather than assumed is the
-# systemd --user unit directory. See section 2g, and read the comment there
-# before changing it.
+# The paths baked into the generated Lua (sections 2/2b/2d) are therefore
+# written from $HYPR rather than as "~/.config/hypr/…" literals: with
+# --config-root in the picture, a literal would send the config we just wrote
+# looking for scripts in a tree we did not write to.
+#
+# The one destination that must still be resolved from the live system rather
+# than declared is the systemd --user unit directory. See section 2g, and read
+# the comment there before changing it.
 set -euo pipefail
 
 log()  { printf '\033[1;36m::\033[0m %s\n' "$*"; }
@@ -38,20 +53,126 @@ die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] && die "Run as your normal user, not root (the script uses sudo when needed)."
 
-# The config root is fixed on purpose (see the header). The systemd --user unit
-# directory is not ours to assume, so it comes from the resolver. That lives at
-# the top of desktop-manager in-repo, next to the profile when shipped alone.
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-for candidate in "$SELF_DIR/../../scripts/xdg-session-paths.sh" "$SELF_DIR/xdg-session-paths.sh"; do
-  if [[ -r "$candidate" ]]; then
-    # shellcheck source=../../scripts/xdg-session-paths.sh
-    . "$candidate"
-    break
-  fi
+
+CHECK=0
+WHERE=0
+PROFILE_CONFIG_ROOT_ARG=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check) CHECK=1 ;;
+    --where) WHERE=1 ;;
+    --config-root) shift; [[ $# -gt 0 ]] || die "--config-root needs a path"
+                   PROFILE_CONFIG_ROOT_ARG="$1" ;;
+    --config-root=*) PROFILE_CONFIG_ROOT_ARG="${1#*=}" ;;
+    -h|--help) sed -n '2,11p' "$(readlink -f "${BASH_SOURCE[0]}")"; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+
+# Two resolvers, two different jobs. xdg-session-paths.sh answers "where does
+# the LIVE system keep this?" (the passwd home, the systemd unit path);
+# profile-root.sh answers "which root does THIS PROFILE target?". Both live at
+# the top of desktop-manager in-repo, and next to the profile when shipped alone.
+for helper in xdg-session-paths.sh profile-root.sh; do
+  for candidate in "$SELF_DIR/../../scripts/$helper" "$SELF_DIR/$helper"; do
+    if [[ -r "$candidate" ]]; then
+      # shellcheck source=/dev/null
+      . "$candidate"
+      break
+    fi
+  done
 done
 command -v xdg_session_paths_resolve >/dev/null 2>&1 \
   || die "xdg-session-paths.sh not found next to this script"
+command -v profile_root_resolve >/dev/null 2>&1 \
+  || die "profile-root.sh not found next to this script"
 xdg_session_paths_resolve
+profile_root_resolve caelestia .config
+
+CONFIG_ROOT="$PROFILE_CONFIG_HOME"
+# The Caelestia session sets no XDG_STATE_HOME, so the shell's scheme.json stays
+# in the default state root. A property of the profile, like the config root —
+# and not "$HOME/.local/state", for the same reason.
+STATE_HOME="$PROFILE_HOME/.local/state"
+UNIT="$XDGS_SYSTEMD_USER_DIR/openclaw-ai-bridge.service"
+
+if [[ "$WHERE" == 1 ]]; then
+  echo "caelestia profile destinations:"
+  profile_root_report
+  echo
+  xdg_session_paths_report
+  echo
+  printf '  %-14s %s\n' 'hypr'        "$CONFIG_ROOT/hypr"
+  printf '  %-14s %s\n' 'keybinds'    "$CONFIG_ROOT/quickshell/keybinds"
+  printf '  %-14s %s\n' 'sidebar'     "$CONFIG_ROOT/quickshell/openclaw-sidebar"
+  printf '  %-14s %s\n' 'shell.json'  "$CONFIG_ROOT/caelestia/shell.json"
+  printf '  %-14s %s\n' 'scheme'      "$STATE_HOME/caelestia/scheme.json"
+  printf '  %-14s %s\n' 'bridge unit' "$UNIT"
+  printf '  %-14s %s\n' 'session'     "/usr/share/wayland-sessions/caelestia.desktop"
+  exit 0
+fi
+
+# --check: is this profile installed at the root it targets, and does the config
+# it wrote agree with itself? There is no reference-build --check here (the shape
+# the app installers use) because installing means pacman, an AUR build and sudo
+# — running that to compare against would be an install, not a check.
+if [[ "$CHECK" == 1 ]]; then
+  BAD=()
+  [[ -f "$CONFIG_ROOT/hypr/hyprland.lua" ]] \
+    || BAD+=("$CONFIG_ROOT/hypr/hyprland.lua is missing — the Caelestia session has no config to boot")
+  for helper_script in keybinds.sh keybinds-toggle.sh blacken.sh set-wallpaper.sh; do
+    [[ -x "$CONFIG_ROOT/hypr/scripts/$helper_script" ]] \
+      || BAD+=("$CONFIG_ROOT/hypr/scripts/$helper_script is missing or not executable")
+  done
+  # The generated Lua names its helper scripts by path. If any of them points at
+  # a root we did not install into, every bind that calls one silently does
+  # nothing — and the files all compare fine, so only this catches it.
+  # `~/…` counts as inside: Hyprland's shell expands it, as the user, so it is
+  # the passwd home. That is how this script used to write these paths, and
+  # those installs are correct.
+  if [[ -f "$CONFIG_ROOT/hypr/hyprland.lua" ]]; then
+    while IFS= read -r called; do
+      [[ "${called/#\~/$PROFILE_HOME}" == "$CONFIG_ROOT/hypr/scripts/"* ]] \
+        || BAD+=("$CONFIG_ROOT/hypr/hyprland.lua calls $called, outside $CONFIG_ROOT — re-run ./install.sh")
+    done < <(grep -oE '"(bash )?[^"]*/hypr/scripts/[^"]*"' "$CONFIG_ROOT/hypr/hyprland.lua" \
+             | tr -d '"' | sed 's/^bash //' | sort -u)
+  fi
+  [[ -f "$CONFIG_ROOT/quickshell/keybinds/shell.qml" ]] \
+    || BAD+=("$CONFIG_ROOT/quickshell/keybinds/shell.qml is missing — \`qs -c keybinds\` has nothing to load")
+  [[ -f "/usr/share/wayland-sessions/caelestia.desktop" ]] \
+    || BAD+=("the Caelestia session entry is missing — it will not appear at login")
+  if [[ -e "$UNIT" ]]; then
+    xdg_session_systemctl_user is-enabled openclaw-ai-bridge.service >/dev/null 2>&1 \
+      || BAD+=("$UNIT is installed but not enabled — the sidebar cannot reach the agent")
+  fi
+  # caelestia/shell.json is the one file here that only this profile writes, so
+  # it is the only safe orphan marker. The OpenClaw sidebar deliberately is not:
+  # it is shell-agnostic and portable to end-4, so a copy of it in ~/.config-ii
+  # is that session's, correctly placed, and reporting it would be noise.
+  while IFS= read -r root; do
+    [[ -e "$root/caelestia/shell.json" ]] \
+      && BAD+=("$root holds this profile's caelestia/shell.json, but it reads $CONFIG_ROOT")
+  done < <(profile_root_other_roots)
+
+  echo "caelestia --check"
+  profile_root_report
+  printf '  %-14s %s\n' 'units' "$XDGS_SYSTEMD_USER_DIR ($XDGS_SYSTEMD_USER_DIR_SOURCE)"
+  echo
+  if [[ ${#BAD[@]} -eq 0 ]]; then
+    log "installed at $CONFIG_ROOT, and the generated config agrees with it"
+    exit 0
+  fi
+  for b in "${BAD[@]}"; do warn "$b"; done
+  exit 1
+fi
+
+# Installing a session you are not in is normal here, but say so: nothing you
+# just installed will appear until you log into it.
+if profile_root_is_other_session; then
+  log "Installing the Caelestia profile into $CONFIG_ROOT (your running session reads $XDGS_CONFIG_HOME)."
+fi
 
 # --- 0. prerequisites --------------------------------------------------------
 AUR=""
@@ -81,7 +202,7 @@ log "Installing Hyprland + Caelestia shell + session essentials (this can take a
 # --- 2. Hyprland user config (autostarts Caelestia) --------------------------
 # Hyprland 0.56+ uses a Lua config (hyprland.lua); the legacy hyprland.conf is
 # deprecated and slated for removal, so we write the Lua format.
-HYPR="$HOME/.config/hypr"
+HYPR="$CONFIG_ROOT/hypr"
 for old in hyprland.conf hyprland.lua; do
   if [[ -e "$HYPR/$old" ]]; then
     bak="$HYPR/$old.bak-$(date +%Y%m%d-%H%M%S)"
@@ -121,7 +242,7 @@ hl.on("hyprland.start", function()
     -- Re-apply the pure-black AMOLED surface ramp to Caelestia every login. caelestia
     -- regenerates scheme.json (dark-grey #131317 surfaces) from the wallpaper, so without
     -- this the bar/panels revert to grey. blacken.sh is idempotent; shell reads it live.
-    hl.exec_cmd("bash ~/.config/hypr/scripts/blacken.sh")
+    hl.exec_cmd("bash $HYPR/scripts/blacken.sh")
 end)
 
 -- OpenClaw sidebar: blur OFF. Kept solid (opaque black colBg) rather than frosted --
@@ -264,7 +385,7 @@ hl.bind(mod .. " + Period",  hl.dsp.exec_cmd("pkill fuzzel || caelestia emoji -p
 -- talks to the local bridge (127.0.0.1:8787) = the actual OpenClaw agent.
 hl.bind(mod .. " + O",         hl.dsp.exec_cmd("qs -c openclaw-sidebar ipc call sidebar toggle"), { description = "OpenClaw sidebar (toggle)" })
 hl.bind(mod .. " + ALT + O",   hl.dsp.exec_cmd("alacritty --title OpenClaw -e openclaw chat"),    { description = "OpenClaw chat (terminal)" })
-hl.bind(mod .. " + SHIFT + O", hl.dsp.exec_cmd("~/.local/bin/openclaw-dashboard.sh"),             { description = "OpenClaw web Control UI" })
+hl.bind(mod .. " + SHIFT + O", hl.dsp.exec_cmd("$XDGS_BIN_DIR/openclaw-dashboard.sh"),             { description = "OpenClaw web Control UI" })
 
 -- keyboard window resize (mouse-free; hold to repeat)
 hl.bind(mod .. " + Minus",         hl.dsp.exec_cmd("hyprctl dispatch resizeactive -60 0"), { repeating = true, description = "Shrink width" })
@@ -283,8 +404,8 @@ hl.bind("CTRL + " .. mod .. " + ALT + R",   hl.dsp.exec_cmd("qs -c caelestia kil
 
 -- keybind widget: Caelestia-styled QuickShell overlay (Super+/),
 -- with the plain yad window as a fallback (Super+Shift+/)
-hl.bind(mod .. " + slash",         hl.dsp.exec_cmd("~/.config/hypr/scripts/keybinds-toggle.sh"), { description = "Keybindings (this widget)" })
-hl.bind(mod .. " + SHIFT + slash", hl.dsp.exec_cmd("~/.config/hypr/scripts/keybinds.sh"),        { description = "Keybindings (fallback list)" })
+hl.bind(mod .. " + slash",         hl.dsp.exec_cmd("$HYPR/scripts/keybinds-toggle.sh"), { description = "Keybindings (this widget)" })
+hl.bind(mod .. " + SHIFT + slash", hl.dsp.exec_cmd("$HYPR/scripts/keybinds.sh"),        { description = "Keybindings (fallback list)" })
 
 -- float the yad fallback window like a proper overlay
 hl.window_rule({ name = "float-keybinds", match = { class = "yad" }, float = true })
@@ -363,7 +484,7 @@ chmod +x "$HYPR/scripts/keybinds.sh"
 log "Wrote $HYPR/scripts/keybinds.sh (yad fallback, bound to Super+Shift+/)"
 
 # --- 2c. Caelestia-styled QuickShell keybind widget (Super+/) -----------------
-QSDIR="$HOME/.config/quickshell/keybinds"
+QSDIR="$CONFIG_ROOT/quickshell/keybinds"
 mkdir -p "$QSDIR"
 cat > "$QSDIR/shell.qml" <<'QML'
 // Caelestia-styled keybind widget (standalone QuickShell config).
@@ -751,7 +872,7 @@ log "Setting scheme to catppuccin mocha with black surfaces…"
 caelestia scheme set -n catppuccin -f mocha -m dark >/dev/null 2>&1 \
     || warn "caelestia scheme set failed (is the CLI installed?); black patch may still apply to the existing scheme"
 
-SCHEME_JSON="${XDG_STATE_HOME:-$HOME/.local/state}/caelestia/scheme.json"
+SCHEME_JSON="$STATE_HOME/caelestia/scheme.json"
 if [ -f "$SCHEME_JSON" ]; then
     "$HYPR/scripts/blacken.sh"
     log "Applied black surfaces to $SCHEME_JSON"
@@ -787,7 +908,7 @@ log "Wrote $HYPR/scripts/set-wallpaper.sh (on-demand wallpaper switcher)"
 # end4. Autostarted from hyprland.start above; Super+O toggles it.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SB_SRC="$SCRIPT_DIR/openclaw-sidebar/shell.qml"
-SB_DST="$HOME/.config/quickshell/openclaw-sidebar/shell.qml"
+SB_DST="$CONFIG_ROOT/quickshell/openclaw-sidebar/shell.qml"
 if [[ -f "$SB_SRC" ]]; then
   install -Dm644 "$SB_SRC" "$SB_DST"
   log "Wrote $SB_DST (OpenClaw sidebar; Super+O toggles)"
@@ -797,7 +918,7 @@ fi
 # shell.qml seeds shortcuts.json at runtime pointing at ~/.config/.../icons/, so
 # these must exist there; the + button (bottom-right of the bar) manages the rest.
 SB_ICONS_SRC="$SCRIPT_DIR/openclaw-sidebar/icons"
-SB_ICONS_DST="$HOME/.config/quickshell/openclaw-sidebar/icons"
+SB_ICONS_DST="$CONFIG_ROOT/quickshell/openclaw-sidebar/icons"
 if [[ -d "$SB_ICONS_SRC" ]]; then
   mkdir -p "$SB_ICONS_DST"
   cp -a "$SB_ICONS_SRC/." "$SB_ICONS_DST/"
@@ -808,15 +929,15 @@ fi
 # CLI on the flyout session; /exit returns to the locked flyout) and the web
 # Control UI launcher (Super+Shift+O).
 for helper in openclaw-cli-chat.sh openclaw-dashboard.sh jan-cli; do
-  [[ -f "$SCRIPT_DIR/$helper" ]] && install -Dm755 "$SCRIPT_DIR/$helper" "$HOME/.local/bin/$helper" \
-    && log "Wrote ~/.local/bin/$helper"
+  [[ -f "$SCRIPT_DIR/$helper" ]] && install -Dm755 "$SCRIPT_DIR/$helper" "$XDGS_BIN_DIR/$helper" \
+    && log "Wrote $XDGS_BIN_DIR/$helper"
 done
 
 # Make the Caelestia bar persistent so it sits alongside the sidebar (its
 # exclusive zone auto-offsets the sidebar so the two don't overlap). Also turn OFF
 # appearance.transparency so the bar/panels render solid (opaque), matching the
 # AMOLED black surfaces + the solid black sidebar (no frosted see-through).
-CAELCONF="$HOME/.config/caelestia/shell.json"
+CAELCONF="$CONFIG_ROOT/caelestia/shell.json"
 if command -v python3 >/dev/null 2>&1; then
   mkdir -p "$(dirname "$CAELCONF")"
   CAELCONF="$CAELCONF" python3 - <<'PY' || warn "Could not set bar.persistent/transparency; toggle them in Caelestia settings."
@@ -838,7 +959,7 @@ fi
 # `openclaw agent`, so the panel becomes the real agent, not a raw model. Same
 # bridge the end4 flyout uses — sharing one instance is fine (loopback-only).
 BRIDGE_SRC="$SCRIPT_DIR/openclaw-ai-bridge.js"
-BRIDGE_DST="$HOME/.local/bin/openclaw-ai-bridge.js"
+BRIDGE_DST="$XDGS_BIN_DIR/openclaw-ai-bridge.js"
 # DO NOT "fix" this to $XDG_CONFIG_HOME, even though this profile's own root
 # happens to be ~/.config. systemd --user unit files do NOT follow the session's
 # config root: pam_systemd starts the user manager at login, BEFORE any session
@@ -853,7 +974,8 @@ BRIDGE_DST="$HOME/.local/bin/openclaw-ai-bridge.js"
 # directory systemd never enumerates (JAN-78). Ask the manager for its own
 # UnitPath instead — which is also why this one line is resolved while every
 # other destination in this script is fixed (JAN-83).
-UNIT="$XDGS_SYSTEMD_USER_DIR/openclaw-ai-bridge.service"
+# $UNIT is set from $XDGS_SYSTEMD_USER_DIR at the top of this script, with the
+# rest of the destinations; `./install.sh --where` prints it and what resolved it.
 if command -v openclaw >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && [[ -f "$BRIDGE_SRC" ]]; then
   log "Installing OpenClaw AI bridge…"
   install -Dm755 "$BRIDGE_SRC" "$BRIDGE_DST"
