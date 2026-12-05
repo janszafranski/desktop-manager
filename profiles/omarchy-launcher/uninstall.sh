@@ -26,6 +26,7 @@ pkill -f '(^|/)qs -c omarchy-launcher( |$)' 2>/dev/null || true
 
 log "Removing files"
 rm -f  "$XDGS_BIN_DIR/omarchy-launcher"
+rm -f  "$XDGS_BIN_DIR/omarchy-app-uninstall"
 rm -rf "$XDGS_CONFIG_HOME/quickshell/omarchy-launcher"
 log "Kept $CFG_DIR (delete it by hand if you want your categories gone)."
 

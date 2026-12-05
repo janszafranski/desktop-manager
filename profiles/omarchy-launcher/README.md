@@ -47,6 +47,22 @@ the existing bind.
 | `Esc` | clear search → back to root → close |
 | click outside | close |
 
+## Right-click a result
+
+Right-clicking an app row opens a small menu that files it away without launching
+it — the quick path for organising the list, so you rarely need the full App List
+Config window:
+
+- **Save to Favourites** — pins it to the default category (ticked if it is already there).
+- **Add to folder ›** — a submenu of your categories; pick one.
+- **Add to new folder…** — type a name and press Enter; the folder is created with the app in it and **appears in the list straight away**.
+- **Remove from folder ›** — shown only when the app is in a folder it can leave; lists exactly those folders. (A folder it joined through an `xdgCategories` rule is removed with an `exclude`, so it does not come straight back.)
+- **Delete (uninstall)…** — a guarded confirm, then it opens a terminal running `omarchy-app-uninstall`, which works out whether the app is a Flatpak or a native (pacman/AUR) package and removes it. Nothing is uninstalled without you answering yes, and sudo is prompted in that terminal, in view.
+
+Each change is written straight to `categories.json` — there is no separate Save,
+and the launcher updates itself immediately (Quickshell does not re-read a file it
+wrote itself, so the panel adopts the change in place).
+
 ## App List Config window
 
 You don't have to hand-edit JSON. Colin added an in-launcher editor, the **App
