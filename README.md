@@ -271,6 +271,26 @@ color scheme, cursor, and panel layout into `restore/`. `revert.sh` restores
 those files and re-applies your original Global Theme, so you always have a way
 back. Your Nordic setup is also the repo's default captured config.
 
+**Which config root a session profile writes to.** The three *session* profiles
+— `profiles/{caelestia,end4,macos}` — install a whole session rather than an app
+into yours, so each targets a root of its own (`end4` → `~/.config-ii`,
+`caelestia` and `macos` → `~/.config`) instead of resolving one from the session
+that happens to be running. That root is resolved against the home in the passwd
+database, never `$HOME`, so an install run by an agent lands on the real machine
+or fails rather than quietly succeeding into a temporary directory:
+
+```bash
+./profiles/end4/install.sh --where              # every destination, and what resolved it
+./profiles/end4/install.sh --check              # installed at that root? anything stranded elsewhere?
+./profiles/end4/install.sh --config-root DIR    # install the profile somewhere else
+```
+
+Pass the same `--config-root` to the matching `uninstall.sh`/`revert.sh`, or it
+tidies up a tree that is not the one holding the profile. The one destination
+that is *not* declared is the `systemd --user` unit directory: the user manager
+starts at login, before any session sets `XDG_CONFIG_HOME`, so its unit path is
+asked of the manager itself (see `scripts/xdg-session-paths.sh`).
+
 macOS is currently the only profile; add more by dropping another
 `profiles/<name>/` directory and a matching entry in `CONFIGS` in
 `scripts/gui_gtk.py`.
