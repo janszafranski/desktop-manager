@@ -1,0 +1,30 @@
+# Fails a push or pull request that puts personal data into this public repo.
+#
+# desktop-manager has no guard runner of its own (just-a-collection-of-apps has
+# tools/check-all.py), so this workflow is the one thing that runs
+# tools/check-no-personal-data.py here. Its default mode reads every tracked
+# text file in about two seconds and needs nothing but Python. JAN-857; the
+# reasons are in the guard's own docstring.
+#
+# The guard is a verbatim copy of just-a-collection-of-apps'
+# tools/check-no-personal-data.py, so that both public repos answer the same
+# question with the same rules. Change it there and copy it here.
+name: Personal data
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  personal-data:
+    name: tools/check-no-personal-data.py
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 tools/check-no-personal-data.py

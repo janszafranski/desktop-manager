@@ -9919,7 +9919,7 @@ class MainWindow(QMainWindow):
         lines = ['set -e', f'cd {q(folder)}',
                  'git init -q 2>/dev/null || true',
                  'git config user.name "Jan Szafranski" 2>/dev/null || true',
-                 'git config user.email "jan.szafranski@gmail.com" 2>/dev/null || true',
+                 'git config user.email "116185939+janszafranski@users.noreply.github.com" 2>/dev/null || true',
                  '> .nojekyll']
         if cname:
             lines.append(f'printf %s {q(cname)} > CNAME')   # keep the custom domain on every push
