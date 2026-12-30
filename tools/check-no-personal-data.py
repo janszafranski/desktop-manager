@@ -63,7 +63,7 @@ Jan's address would publish it; so would a hash of it, because there are only
      ignores case, punctuation and spacing. Absent is fine and is said once;
      CI never has it, and rule 1 is what CI relies on.
   3. **The report never prints what matched.** It prints file, line, rule and
-     the match's *shape* (`XX9 9XX`), and for a literal only its line number in
+     the match's *shape* (letters as X, digits as 9), and for a literal only its line number in
      your list. A guard that echoed the address into a public CI log would be
      the third incident.
 
@@ -160,7 +160,7 @@ DRAMA_PHONE = re.compile(r"^(?:\+44 ?7700 ?900|07700 ?900|\+44 ?1632 ?960|01632 
                          r"\+44 ?20 ?7946 ?0|020 ?7946 ?0)")
 # What OCR makes of the dummy 01234 567890 in the WebPlus and PAGEcreator
 # sample templates' small print. Measured on main with --deep: 567390, 557300,
-# 267390 and, with the leading 1 lost, 0234 567800. Pictures only; in text the
+# 267390 and, with the leading 1 lost, 0234-567800. Pictures only; in text the
 # dummy has to be spelt exactly as ALLOW has it.
 OCR_DUMMY_PHONE = re.compile(r"^01?234 ?[0-9]{6}$")
 # And of 221B Baker Street: the B comes back as an 8.
